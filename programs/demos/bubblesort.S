@@ -20,6 +20,12 @@ bubblesort:
 main:
         PUSHS RADDR
 
+        // random_seed(0x02, 0x00, 0x00)
+        SET RA 0x02
+        SET RB 0x00
+        SET RC 0x00
+        CALL random_seed
+
         // random_array(_bubblesort_array, SIZE)
         SET2 RAB _bubblesort_array
         SET RC SIZE
