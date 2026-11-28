@@ -260,8 +260,10 @@ coreInsts extns =
                <$> (parseThisIdent "or2" *> parseRegPair) <*> parseRegPair <*> parseRegPair,
     PopInst    <$> (parseThisIdent "pop" *> parseGpReg),
     (\(rd1, rd2) -> Pop2Inst rd1 rd2) <$> (parseThisIdent "pop2" *> parseRegPair),
+    PopsInst   <$> (parseThisIdent "pops" *> (parseCsrReg extns)),
     PushInst   <$> (parseThisIdent "push" *> parseGpReg),
     (\(rs1, rs2) -> Push2Inst rs1 rs2) <$> (parseThisIdent "push2" *> parseRegPair),
+    PushsInst  <$> (parseThisIdent "pushs" *> (parseCsrReg extns)),
     RetInst    <$   parseThisIdent "ret",
     (\(rd1, rd2) (rs1, rs2) -> Rrc2Inst rd1 rd2 rs1 rs2)
                <$> (parseThisIdent "rrc2" *> parseRegPair) <*> parseRegPair,

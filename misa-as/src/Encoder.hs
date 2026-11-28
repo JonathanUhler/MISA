@@ -70,11 +70,19 @@ resolvePseudoInst inst = case inst of
   Pop2Inst rd1 rd2
     -> [LdInst rd1 RSCRATCH1 1,
         LdInst rd2 RSCRATCH1 1]
+  PopsInst csr
+    -> [LdInst RSCRATCH0 RSCRATCH1 1,
+        LdInst RSCRATCH1 RSCRATCH1 1,
+        WsrInst csr RSCRATCH0 RSCRATCH1]
   PushInst rs
     -> [StInst rs RSCRATCH1 (-1)]
   Push2Inst rs1 rs2
     -> [StInst rs2 RSCRATCH1 (-1),
         StInst rs1 RSCRATCH1 (-1)]
+  PushsInst csr
+    -> [RsrInst csr RSCRATCH0 RSCRATCH1,
+        StInst RSCRATCH1 RSCRATCH1 (-1),
+        StInst RSCRATCH0 RSCRATCH1 (-1)]
   RetInst
     -> [JmpCsrInst ALWAYS RADDR]
   Rrc2Inst rd1 rd2 rs1 rs2

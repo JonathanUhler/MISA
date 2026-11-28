@@ -1507,8 +1507,19 @@ Description: Pop a 16-bit value off the stack and into `{RD1, RD2}`.
 
 Meaning:
 ```
-LD RD1 RSCRATCH1 +1
-LD RD2 RSCRATCH1 +1
+POP RD1
+POP RD2
+```
+
+### `POPS`
+Usage: `POPS CSR`
+
+Description: Pop a 16-bit value off the stack into the special register value `CSR`.
+
+Meaning:
+```
+POP2 RSCRATCH
+WSR CSR RSCRATCH
 ```
 
 ### `PUSH`
@@ -1528,8 +1539,19 @@ Description: Push a 16-bit value onto the stack from `{RS1, RS2}`.
 
 Meaning:
 ```
-ST RS2 RSCRATCH1 -1
-ST RS1 RSCRATCH1 -1
+PUSH RS2
+PUSH RS1
+```
+
+### `PUSHS`
+Usage: `PUSH2 CSR`
+
+Description: Push the 16-bit special register value in `CSR` onto the stack.
+
+Meaning:
+```
+RSR CSR RSCRATCH
+PUSH2 RSCRATCH
 ```
 
 ### `RET`

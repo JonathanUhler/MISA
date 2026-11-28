@@ -64,8 +64,10 @@ printStat (InstStat inst)   = "    " ++ instStr
             -> unwords ["or2", show rd1, show rd2, show rs1, show rs2, show rs3, show rs4]
           PopInst   rd         -> unwords ["POP",   show rd]
           Pop2Inst  rd1 rd2    -> unwords ["POP2",  show rd1, show rd2]
+          PopsInst  csr        -> unwords ["POPS",  show csr]
           PushInst  rs         -> unwords ["PUSH",  show rs]
           Push2Inst rs1 rs2    -> unwords ["PUSH2", show rs1, show rs2]
+          PushsInst csr        -> unwords ["PUSHS", show csr]
           RetInst              -> "RET"
           Rrc2Inst  rd1 rd2 rs1 rs2
             -> unwords ["RRC2", show rd1, show rd2, show rs1, show rs2]
