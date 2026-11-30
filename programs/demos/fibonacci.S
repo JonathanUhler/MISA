@@ -10,6 +10,8 @@ _fibonacci_answer:
 
         /*
         * fibonacci(u RT) -> RAB
+        *
+        * Compute the RT-th fibonacci number modulo 2**16 recursively and store the result in RAB.
         */
 fibonacci:
         // if (n <= 1) return n
