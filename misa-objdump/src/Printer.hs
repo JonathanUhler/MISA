@@ -53,7 +53,9 @@ printStat (InstStat inst)   = "    " ++ instStr
           CallInst imm         -> unwords ["CALL",  showImm imm]
           ClrInst              -> "CLR"
           CmpInst  rs1 rs2     -> unwords ["CMP",   show rs1, show rs2]
+          DecInst  rs          -> unwords ["DEC",   show rs]
           GotoInst imm         -> unwords ["GOTO",  showImm imm]
+          IncInst  rs          -> unwords ["INC",   show rs]
           JaliInst cmp imm     -> unwords ["JALI",  show cmp, showImm imm]
           JmpiInst cmp imm     -> unwords ["JMPI",  show cmp, showImm imm]
           MovInst   rd  rs     -> unwords ["MOV",   show rd,  show rs]

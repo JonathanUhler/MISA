@@ -1409,6 +1409,17 @@ Meaning:
 SUB R0 RS1 RS2
 ```
 
+### `DEC`
+Usage: `DEC RS`
+
+Description: Decrement the value in `RS` by 1.
+
+Meaning:
+```
+ADD R0 R0 R0
+SBB RS RS R0
+```
+
 ### `GOTO`
 Usage: `GOTO IMM`
 
@@ -1419,6 +1430,17 @@ Meaning:
 SET RSCRATCH0 (IMM >> 0x08)
 SET RSCRATCH1 (IMM & 0xFF)
 JMP ALWAYS RSCRATCH0 RSCRATCH1
+```
+
+### `INC`
+Usage: `INC RS`
+
+Description: Increment the value in `RS` by 1.
+
+Meaning:
+```
+SUB R0 R0 R0
+ADC RS RS R0
 ```
 
 ### `JALI`

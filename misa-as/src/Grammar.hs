@@ -60,7 +60,9 @@ data Inst
   | CallInst  Imm
   | ClrInst
   | CmpInst   GpReg   GpReg
+  | DecInst   GpReg
   | GotoInst  Imm
+  | IncInst   GpReg
   | JaliInst  CmpFlag Imm
   | JmpiInst  CmpFlag Imm
   | MovInst   GpReg   GpReg
@@ -90,8 +92,8 @@ data Op
   -- Base instructions
   = HALT | ADD | ADC | SUB | SBB | AND | OR | XOR | RRC | SET | LD | ST | RSR | WSR | JAL | JMP
   -- Pseudo instructions
-  | ADD2 | AND2 | CALL | CLR | CMP | GOTO | JALI | JMPI | MOV | MOV2 | NOP | OR2 | POP | POP2 | POPS
-  | PUSH | PUSH2 | PUSHS | RET | RRC2 | SET2 | SUB2 | XOR2
+  | ADD2 | AND2 | CALL | CLR | CMP | DEC | GOTO | INC | JALI | JMPI | MOV | MOV2 | NOP | OR2 | POP
+  | POP2 | POPS | PUSH | PUSH2 | PUSHS | RET | RRC2 | SET2 | SUB2 | XOR2
   -- System call extension
   | SYSCALL | RETS
   -- Interrupt extension

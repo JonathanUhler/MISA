@@ -45,10 +45,14 @@ resolvePseudoInst inst = case inst of
     -> [WsrInst FLAGS R0 R0]
   CmpInst rs1 rs2
     -> [SubInst R0 rs1 rs2]
+  DecInst rs
+    -> [AddInst R0 R0 R0, SbbInst rs rs R0]
   GotoInst imm
     -> [SetInst RSCRATCH0 (highImm imm),
         SetInst RSCRATCH1 (lowImm imm),
         JmpInst ALWAYS RSCRATCH0 RSCRATCH1]
+  IncInst rs
+    -> [SubInst R0 R0 R0, AdcInst rs rs R0]
   JaliInst cmp imm
     -> [SetInst RSCRATCH0 (highImm imm),
         SetInst RSCRATCH1 (lowImm imm),
