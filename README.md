@@ -16,6 +16,9 @@ The project includes the following software applications:
 - `misa-pr`: A preprocessor to add additional functionality to the assembly pipeline
 - `misa-spec`: A behavioral model of the MISA instruction set in Lean4, intended to be used as
   a reference 'correct'/'golden' implementation of the architecture.
+  
+A hardware design is also available in `misa-hw`, which implements a basic MISA processor with the
+core architecutre and all architectural extensions.
 
 ## Documentation
 
@@ -31,6 +34,7 @@ Building the MISA toolchain requires:
 - Lake 5.0.0 or later
 - A recent Lean compiler
 - Python 3.11 or later
+- Amaranth (with Yosys)
 
 Typing `make` in the root directory of the cloned repository will build all components of the
 project.
@@ -41,10 +45,6 @@ The project components can be installed with `make install`. By default, the ins
 made in the local `install` directory. A custom path can be set by specifying the Make variable
 `INSTALL_DIR`.
 
-The install directory will be populated with the following tools:
-
-- `misa-ar`, `misa-as`, `misa-ld`, `misa-nm`, `misa-objdump`, `misa-pr`, and `misa-spec`: CLI
-  utilities written in Python to make the usage of the Haskell and Lean binaries easier.
-- `misa-ar-exe`, `misa-as-exe`, `misa-ld-exe`, `misa-nm-exe`, `misa-objdump-exe`, `misa-pr-exe` and
-  `misa-spec-exe`: binaries built from the Haskell and Lean source that provide a very minimal
-  command line interface for use by the Python CLI wrappers.
+The install directory will be populated with binaries and wrapper programs for each of the project
+components. The `*-exe` binaries contain minimal CLIs which are invoked by the corresponding `*`
+Python CLI wrappers.

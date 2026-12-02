@@ -26,5 +26,5 @@ software design of these tools, in addition to their usage, are available in Cha
 A software simulator is also available as the functional reference for the architecture. The intent
 of the simulator is to provide a full reference implementation for the functionality of the MISA
 instructions, so it defines how a conforming processor executes a program. Notes on the simulator
-and its interactive debugger are in Chapter 3. That chapter also holds a placeholder for the planned
-hardware reference, which will document the intended silicon design.
+and its interactive debugger are in Chapter 3. That chapter also discusses the architecture for a
+simply hardware implementation of MISA.

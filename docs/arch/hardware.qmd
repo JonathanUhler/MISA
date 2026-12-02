@@ -61,7 +61,7 @@ misa-spec qi <statefile> [-i <step ...>] [-n <steps>] [-o <outfile>] [-t]
 
 Checking another implementation against `misa-spec` often means running a large number of short
 programs which differ from one another in only a few places. To avoid large overheads caused by
-loading 64kB memory files, `misa-spec` can instead tkae one memory file and a list of patches to
+loading 64kB memory files, `misa-spec` can instead take one memory file and a list of patches to
 apply to it, and run every patched copy with minimal reload/reset between. This "sweep" mode
 operates on job files that specify the patches to make.
 
@@ -138,7 +138,7 @@ State files define key-value pairs for different components of the MISA state ma
 only affect behavior if a particular architecture extension is enabled. `misa-spec` nonetheless
 always writes every key, regardless of which extensions are enabled, so that a state file does not
 lose information. In a hand-written state file, every key except `halted` and `pc` MAY be omitted,
-and an omitted key defaluts to `false` or zero depending on the expected type.
+and an omitted key defaults to `false` or zero depending on the expected type.
 
 The full set of keys is below. The `|` character denotes choice, the `-` character denotes range,
 and the `...` string denotes repetition. Comments are not supported in state files, but are provided
@@ -295,7 +295,7 @@ special register.
 | `cin` | 1 | In | The adder carry-in bit (which is the previous value of `FLAGS.C`). |
 | `y` | 8 | Out | The resultant.  |
 | `z` | 1 | Out | The new value of `FLAGS.Z` based on the operation and resultant.  |
-| `c` | 1 | Out | The new value of `FLAGZ.C` based on the operation and resultant.  |
+| `c` | 1 | Out | The new value of `FLAGS.C` based on the operation and resultant.  |
 | `n` | 1 | Out | The new value of `FLAGS.N` based on the operation and resultant.  |
 | `v` | 1 | Out | The new value of `FLAGS.V` based on the operation and resultant.  |
 
@@ -308,7 +308,7 @@ special register.
 |------------|-------|-----------|-----------------------------------------------------------------|
 | `cmp_flag` | 3 | In | The ISA comparison operator to compute.  |
 | `z` | 1 | In | The value of `FLAGS.Z`.  |
-| `c` | 1 | In | The value of `FLAGZ.C`.  |
+| `c` | 1 | In | The value of `FLAGS.C`.  |
 | `n` | 1 | In | The value of `FLAGS.N`.  |
 | `v` | 1 | In | The value of `FLAGS.V`.  |
 | `true` | 1 | Out | Whether the comparison being evaluated is true given the flags. |

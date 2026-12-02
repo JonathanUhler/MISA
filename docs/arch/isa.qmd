@@ -749,9 +749,8 @@ The statements in a "Meaning" block are performed in the order written. Each sta
 processor state left by the preceding statements, and where two statements write the same location,
 the later statement takes effect. The "Meaning" label describes the behavior of an instruction which
 executes successfully. An instruction which can raise a fault specific to itself additionally has a
-"Faults" label enumerating those faults and the conditions under which they occur. The two faults
-that apply to every instruction are described in the Faults section and are not repeated per
-instruction.
+"Faults" label enumerating those faults and the conditions under which they occur. The faults that
+apply to every instruction are described in the Faults section and are not repeated per instruction.
 
 Some instruction encodings contain a reserved field. Every bit of a reserved field MUST be zero. An
 instruction whose encoding has a non-zero reserved field fails to decode, and MUST raise a fault
@@ -1566,7 +1565,7 @@ PUSH RS1
 ```
 
 ### `PUSHS`
-Usage: `PUSH2 CSR`
+Usage: `PUSHS CSR`
 
 Description: Push the 16-bit special register value in `CSR` onto the stack.
 
