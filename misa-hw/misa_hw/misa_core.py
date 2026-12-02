@@ -201,6 +201,7 @@ class MisaCore(Component):
         self.fault_loc: Signal = Signal(16)
         self.vector_sel: Signal = Signal(VectorSelect, init = VectorSelect.RESET)
         self.data_buf: Signal = Signal(8)
+        self.fetch_busy: Signal = Signal(1)
 
         # Submodule wiring. The ALU operands and the comparison inputs are static, because the only
         # states which consume either result are the ones which drive the register file ports.
@@ -423,7 +424,8 @@ class MisaCore(Component):
             self.mem_addr.eq(self.pc),
             self.access_kind.eq(AccessKind.EXECUTE)
         ]
-        with m.If(self.int_pending & self.can_interrupt):
+        take_interrupt: Value = self.int_pending & self.can_interrupt
+        with m.If(take_interrupt & ~self.fetch_busy):
             m.d.comb += self.boundary_passed.eq(1)
             m.d.sync += self.vector_sel.eq(VectorSelect.INTERRUPT)
             m.next = CoreState.VECTOR_LO
@@ -435,10 +437,16 @@ class MisaCore(Component):
             self.trap_value(m, self.access_cause, self.pc)
         with m.Else():
             m.d.comb += self.mem_request.eq(1)
+            m.d.sync += self.fetch_busy.eq(1)
             with m.If(self.mem_ready):
                 m.d.comb += self.boundary_passed.eq(1)
-                m.d.sync += self.inst[0:8].eq(self.mem_read_data)
-                m.next = CoreState.FETCH_HI
+                m.d.sync += self.fetch_busy.eq(0)
+                with m.If(take_interrupt):
+                    m.d.sync += self.vector_sel.eq(VectorSelect.INTERRUPT)
+                    m.next = CoreState.VECTOR_LO
+                with m.Else():
+                    m.d.sync += self.inst[0:8].eq(self.mem_read_data)
+                    m.next = CoreState.FETCH_HI
 
 
     def elaborate_fetch_hi(self, m: Module) -> None:
