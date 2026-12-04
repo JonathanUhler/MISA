@@ -1,41 +1,6 @@
 #!/usr/bin/python3
 
 
-# TODO: Other commands to add
-#
-# interrupt, int: Assert the interrupt pin
-#
-# attach <step|write> <file.py::function> [addr]: Call a python function every time the simulator
-#   is stepped, or every time a write happens (optionally to a specific memory address). The delete
-#   command can be used to remove attachments too. Attached functions must have the following
-#   signature:
-#
-#     (State,) -> None
-#
-#   The state is passed by reference and may be edited by the attached function. If the attached
-#   function creates a semantically invalid state, the following running behavior is undefined.
-#   Attached functions are called in the order they were attached, after the simulator step occurs.
-#
-# run <script|commands> <file.py::function|file>:
-#   run script  :  Call a python function with the signature (State,) -> None. The state
-#   is passed by reference and can be modified. This command enables basic scripting (e.g. for a
-#   custom state reset routine, for writing large blocks of memory, etc)
-#   run commands  :  Read the text file <file> which contains newline-separated misa-db CLI commands
-#   and run them in the order provided, as if they were typed one after another into the CLI. This
-#   command makes it easy to bundle common sequences of CLI commands (e.g. attach a bunch of monitor
-#   functions, set up breakpoints, reset the debugger/simulator, and continue to a main function).
-#
-# set <name> <value>: Sets part of the state to the specified value. The <name> parameter is one
-#   of the fields in the misa-spec state file grammar. Nested values use dot notation (e.g.
-#   `special.flags` or `registers.ru`). Memory, the MPU, and caps can be accessed with Python array
-#   notation (e.g. `memory[0xFFF0]` or `memory[0x0000 : 0x0200]` or `mpu[0]`). Caps are indexed by
-#   address rather than by region, so a whole region is painted with a slice (e.g.
-#   `caps[0x0000 : 0x0200] = rwx`); the region lines of the state file grammar are recovered by
-#   run-length encoding at serialization time. Under the hood, the set expands to something like a
-#   type check followed by `eval(f"state.{name} = {value}")`, which enables the supported syntax for
-#   accessing state members.
-
-
 from argparse import ArgumentParser, Namespace
 import base64
 import binascii
@@ -660,8 +625,9 @@ class Command:
     long_desc: str = field(default_factory = str)
     aliases: list = field(default_factory = list)
     arg_types: list = field(default_factory = list)
-    last_optional: bool = False
-    last_default: Any = None
+    last_optional: bool = field(default = False)
+    last_default: Any = field(default = None)
+    subcommands: list = field(default_factory = list)
 
 
 def parse_args(shell: "Shell",
@@ -691,48 +657,106 @@ def parse_args(shell: "Shell",
     return (True, values)
 
 
+def resolve_command(commands: list, tokens: list) -> Command | None:
+    if (len(tokens) == 0):
+        return None
+
+    command: Command | None = next(
+        (c for c in commands if tokens[0] == c.name or tokens[0] in c.aliases),
+        None
+    )
+    if (command is None or len(tokens) == 1):
+        return command
+    return resolve_command(command.subcommands, tokens[1:])
+
+
+def complete_path(commands: list, tokens: list, text: str) -> list:
+    level: list = commands
+    if (len(tokens) > 0):
+        command: Command | None = resolve_command(commands, tokens)
+        if (command is None):
+            return []
+        level = command.subcommands
+    return [c.name for c in level if c.name.startswith(text)]
+
+
+def dispatch_command(shell: "Shell", command: Command, arg_str: str) -> Any:
+    if (len(command.subcommands) > 0):
+        tokens: list = arg_str.split(maxsplit = 1)
+        sub: Command | None = resolve_command(command.subcommands, tokens[:1])
+        if (sub is None):
+            if (len(tokens) == 0):
+                shell.stdout.write(f"`{command.name}' requires a subcommand\n")
+            else:
+                shell.stdout.write(f"Undefined {command.name} subcommand `{tokens[0]}'\n")
+            shell.stdout.write(f"Usage: {command.usage}\n")
+            return None
+        return dispatch_command(shell, sub, tokens[1] if len(tokens) > 1 else "")
+
+    parsed, args = parse_args(
+        shell,
+        arg_str,
+        command.arg_types,
+        last_optional = command.last_optional,
+        last_default = command.last_default
+    )
+    if (not parsed):
+        shell.stdout.write(f"{args}\n")
+        shell.stdout.write(f"Usage: {command.usage}\n")
+        return None
+    return command.callback(shell, args)
+
+
+def print_command_help(shell: "Shell", command: Command) -> None:
+    formatter: SmartHelpFormatter = SmartHelpFormatter("")
+    formatted_long_desc: str = formatter._fill_text(command.long_desc,
+                                                    formatter._width,
+                                                    " " * formatter._current_indent)
+    shell.stdout.write(f"\033[1m{', '.join([command.name] + command.aliases)}\033[0m\n")
+    shell.stdout.write(f"{command.short_desc}\n")
+    shell.stdout.write(f"Usage: {command.usage}\n")
+    if (len(formatted_long_desc) > 0):
+        shell.stdout.write(f"{formatted_long_desc}\n")
+
+    if (len(command.subcommands) > 0):
+        shell.stdout.write("\nSubcommands:\n")
+        for sub in command.subcommands:
+            names: str = ", ".join([sub.name] + sub.aliases)
+            shell.stdout.write(f"  \033[1m{names}\033[0m -- {sub.short_desc}\n")
+
+
+def check_command_names(commands: list, prefix: str = "") -> None:
+    seen: set = set()
+    for command in commands:
+        for name in [command.name] + command.aliases:
+            if (name in seen):
+                raise ValueError(f"Duplicate command name `{prefix}{name}'")
+            seen.add(name)
+        check_command_names(command.subcommands, prefix = f"{prefix}{command.name} ")
+
+
 def register_commands(cls: type, commands: list) -> None:
-    for spec in commands:
-        def make_do(s: Command) -> Callable:
-            def do_fn(self, arg_str: str):
-                parsed, args = parse_args(
-                    self,
-                    arg_str,
-                    s.arg_types,
-                    last_optional = s.last_optional,
-                    last_default = s.last_default
-                )
-                if (not parsed):
-                    self.stdout.write(f"{s.usage}\n")
-                    self.stdout.write(f"{args}\n")
-                    return None
-                return s.callback(self, args)
-            do_fn.__doc__ = f"{s.usage} -- {s.short_desc}"
-            do_fn.__name__ = f"do_{s.name}"
+    check_command_names(commands)
+
+    for command in commands:
+        def make_do(c: Command) -> Callable:
+            def do_fn(self, arg_str: str) -> Any:
+                return dispatch_command(self, c, arg_str)
+            do_fn.__doc__ = f"{c.usage} -- {c.short_desc}"
+            do_fn.__name__ = f"do_{c.name}"
             return do_fn
 
-        do_method: Callable = make_do(spec)
-        setattr(cls, f"do_{spec.name}", do_method)
-        for alias in spec.aliases:
-            setattr(cls, f"do_{alias}", do_method)
+        def make_complete(c: Command) -> Callable:
+            def complete_fn(self, text: str, line: str, begidx: int, _endidx: int) -> list:
+                return complete_path(c.subcommands, line[:begidx].split()[1:], text)
+            complete_fn.__name__ = f"complete_{c.name}"
+            return complete_fn
 
-        def make_help(s: Command) -> Callable:
-            def help_fn(self):
-                formatter: SmartHelpFormatter = SmartHelpFormatter("")
-                formatted_long_desc: str = formatter._fill_text(s.long_desc,
-                                                                formatter._width,
-                                                                " " * formatter._current_indent)
-                self.stdout.write(f"\033[1m{', '.join([s.name] + s.aliases)}\033[0m\n")
-                self.stdout.write(f"{s.short_desc}\n")
-                self.stdout.write(f"Usage: {s.usage}\n")
-                if (len(formatted_long_desc) > 0):
-                    self.stdout.write(f"{formatted_long_desc}\n")
-            return help_fn
-
-        help_method: Callable = make_help(spec)
-        setattr(cls, f"help_{spec.name}", help_method)
-        for alias in spec.aliases:
-            setattr(cls, f"help_{alias}", help_method)
+        do_method: Callable = make_do(command)
+        complete_method: Callable = make_complete(command)
+        for name in [command.name] + command.aliases:
+            setattr(cls, f"do_{name}", do_method)
+            setattr(cls, f"complete_{name}", complete_method)
 
 
 class CommandCallbacks:
@@ -810,9 +834,15 @@ class CommandCallbacks:
 
 
     @staticmethod
+    def callback_interrupt(shell: "Shell", _: list) -> None:
+        shell.state.intPending = True
+        shell.stdout.write("Interrupt is pending.\n")
+
+
+    @staticmethod
     def callback_breakpoint(shell: "Shell", args: list) -> None:
         shell.breakpoints.add(args[0])
-        shell.stdout.write(f"Breakpoint set at {args[0]:#06x}\n")
+        shell.stdout.write(f"Breakpoint set at {args[0]:#06x}.\n")
 
 
     @staticmethod
@@ -826,17 +856,12 @@ class CommandCallbacks:
 
 
     @staticmethod
-    def callback_info(shell: "Shell", args: list) -> None:
-        if (args[0] in ("registers", "reg", "r")):
-            CommandCallbacks.callback_info_registers(shell)
-        elif (args[0] in ("breakpoints", "break", "b")):
-            CommandCallbacks.callback_info_breakpoints(shell)
-        else:
-            shell.stdout.write(f"No info for '{args[0]}'\n")
+    def callback_info_attachments(shell: "Shell", _: list) -> None:
+        pass  # TODO
 
 
     @staticmethod
-    def callback_info_registers(shell: "Shell") -> None:
+    def callback_info_registers(shell: "Shell", _: list) -> None:
         PER_LINE: Final = 2
 
         for index, reg in enumerate(fields(shell.state.registers)):
@@ -855,7 +880,7 @@ class CommandCallbacks:
 
 
     @staticmethod
-    def callback_info_breakpoints(shell: "Shell") -> None:
+    def callback_info_breakpoints(shell: "Shell", _: list) -> None:
         if (len(shell.breakpoints) == 0):
             shell.stdout.write("No breakpoints set.\n")
             return
@@ -884,6 +909,31 @@ class CommandCallbacks:
                                                          ADDRESS_SPACE)]
             hex_part: str = " ".join(f"{b:02x}" for b in chunk)
             shell.stdout.write(f"  {start:#06x}:  {hex_part}\n")
+
+
+    @staticmethod
+    def callback_set(shell: "Shell", args: list) -> None:
+        pass  # TODO
+
+
+    @staticmethod
+    def callback_attach_step(shell: "Shell", args: list) -> None:
+        pass  # TODO
+
+
+    @staticmethod
+    def callback_attach_write(shell: "Shell", args: list) -> None:
+        pass  # TODO
+
+
+    @staticmethod
+    def callback_run_script(shell: "Shell", args: list) -> None:
+        pass  # TODO
+
+
+    @staticmethod
+    def callback_run_commands(shell: "Shell", args: list) -> None:
+        pass  # TODO
 
 
     @staticmethod
@@ -939,6 +989,20 @@ class CommandTypes:
             stop: int = CommandTypes.symbol(shell, parts[1])
 
         return (start, stop)
+
+
+    @staticmethod
+    def address_set(shell: "Shell", string: str) -> list:
+        ranges: list = string.split(";")
+        parsed: list = []
+        for r in ranges:
+            parsed.append(CommandTypes.address_range(shell, r))
+        return parsed
+
+
+    @staticmethod
+    def function(shell: "Shell", string: str) -> Callable:
+        pass  # TODO
 
 
 COMMANDS: Final = [
@@ -1042,6 +1106,16 @@ COMMANDS: Final = [
         short_desc = "Run until a breakpoint or halt."
     ),
     Command(
+        name       = "interrupt",
+        aliases    = ["int"],
+        callback   = CommandCallbacks.callback_interrupt,
+        usage      = "interrupt",
+        short_desc = "Assert the processor's interrupt pin.",
+        long_desc  = ("The interrupt pin is asserted such that an interrupt will be taken (if "
+                      "possible in the current processor state) on the next step. This command is "
+                      "equivalent to `set intPending true'")
+    ),
+    Command(
         name       = "breakpoint",
         aliases    = ["break", "br", "b"],
         callback   = CommandCallbacks.callback_breakpoint,
@@ -1062,30 +1136,52 @@ COMMANDS: Final = [
         name          = "delete",
         aliases       = ["del", "d"],
         callback      = CommandCallbacks.callback_delete,
-        usage         = "delete [addr|sym]",
-        short_desc    = "Remove a breakpoint.",
+        usage         = "delete [addr|sym|func]",
+        short_desc    = "Remove a breakpoint or attached function.",
         long_desc     = ("Breakpoints may be deleted either by specifying an absolute address in "
                          "memory of an existing breakpoint or by specifying the name of a symbol "
                          "imported via `symbol-file'. Specifying a symbol will cause a lookup "
                          "of that symbol's address (if imported) and then an attempt to delete "
                          "a breakpoint with that address."
                          "\n\n"
-                         "All breakpoints can be deleted by specifying `delete' with no "
-                         "arguments. If the specified breakpoint address does not exist, nothing "
-                         "will happen to remaining breakpoints."),
+                         "Attached functions must be deleted by providing the path, module, and "
+                         "function name used in the `attach' command."
+                         "\n\n"
+                         "All breakpoints and attached functions can be deleted by specifying "
+                         "`delete' with no arguments. If a specified breakpoint or attached "
+                         "function does not exist, nothing will be deleted."),
         arg_types     = [CommandTypes.symbol],
         last_optional = True
     ),
     Command(
         name       = "info",
         aliases    = ["i"],
-        callback   = CommandCallbacks.callback_info,
-        usage      = "info <topic>",
+        callback   = None,
+        usage      = "info <attachments|breakpoints|registers>",
         short_desc = "Display simulator state.",
-        long_desc  = ("\033[1minfo breakpoints\033[0m -- Display the list of active breakpoints."
-                      "\n"
-                      "\033[1minfo registers\033[0m -- Display the contents of all registers."),
-        arg_types  = [CommandTypes.string]
+        subcommands = [
+            Command(
+                name       = "attachments",
+                aliases    = ["attach", "a"],
+                callback   = CommandCallbacks.callback_info_attachments,
+                usage      = "info attachments",
+                short_desc = "Display the list of all attached functions."
+            ),
+            Command(
+                name       = "breakpoints",
+                aliases    = ["break", "b"],
+                callback   = CommandCallbacks.callback_info_breakpoints,
+                usage      = "info breakpoints",
+                short_desc = "Display the list of all active breakpoints."
+            ),
+            Command(
+                name       = "registers",
+                aliases    = ["reg", "r"],
+                callback   = CommandCallbacks.callback_info_registers,
+                usage      = "info registers",
+                short_desc = "Display the contents of all general purpose and special registers."
+            )
+        ]
     ),
     Command(
         name          = "examine",
@@ -1096,6 +1192,90 @@ COMMANDS: Final = [
         arg_types     = [CommandTypes.symbol, CommandTypes.count],
         last_optional = True,
         last_default  = 16
+    ),
+    Command(
+        name       = "set",
+        callback   = CommandCallbacks.callback_set,
+        usage      = "set <name> <value>",
+        short_desc = "Set part of the processor's state to a specific value.",
+        long_desc  = ("State <name> parameters are those used by the misa-spec state file grammar. "
+                      "Nested fields may be accessed with dot notation (e.g. `registers.rx'), and "
+                      "array-like fields may be accessed with Python-style array/slice notation "
+                      "(e.g. `memory[0x0000 : 0x0002] = [0xA5, 0xA5]')."
+                      "\n\n"
+                      "Values are checked for the correct type and basic ranges (e.g. 0x00-0xFF "
+                      "for registers). Functional dependencies are not checked, and the user must "
+                      "be careful not to create a semantically invalid state."),
+        arg_types = [CommandTypes.string, CommandTypes.string]
+    ),
+    Command(
+        name       = "attach",
+        callback   = None,
+        usage      = "attach <step|write>",
+        short_desc = "Attach a callback function to execute after a particular trigger condition.",
+        long_desc  = ("Callback functions are Python functions provided as /path/to/file.py::func. "
+                      "Relative paths are permitted (file.py::func), and are relative to the "
+                      "current working directory. Callbacks will be invoked after a simulation "
+                      "step which caused the specific trigger, and are expected to have the "
+                      "signature `(misa-db.State,) -> None'. The processor State object is passed "
+                      "by reference, and may be modified by the callback function."),
+        subcommands = [
+            Command(
+                name       = "step",
+                callback   = CommandCallbacks.callback_attach_step,
+                usage      = "attach step <func>",
+                short_desc = "Attach a callback function execute after every simulator step",
+                arg_types  = [CommandTypes.function]
+            ),
+            Command(
+                name       = "write",
+                callback   = CommandCallbacks.callback_attach_write,
+                usage      = "attach write <func> [start,[stop|+count];...]",
+                short_desc = "Attach a callback function execute after writes.",
+                long_desc  = ("By default, the callback will run after every write performed with "
+                              "the `ST' instruction. Optionally, the trigger can be limited to "
+                              "writes to specific addresses. <start> specifies a byte address "
+                              "to begin checking, and <stop> specifies an end address (exclusive) "
+                              "or <+count> specifies a number of bytes from <start> to check. "
+                              "Multiple ranges can be specified this way, separated by semicolons."
+                              "\n\n"
+                              "If a symbol file has been loaded and still exists on disk, symbol "
+                              "names can also be used as the <start> and <stop> parameters. Symbol "
+                              "to address translation will be performed using the most "
+                              "recently-loaded symbol definitions."),
+                arg_types  = [CommandTypes.function, CommandTypes.address_set],
+                last_optional = True,
+                last_default  = None
+            )
+        ]
+    ),
+    Command(
+        name       = "run",
+        callback   = None,
+        usage      = "run <script|commands>",
+        short_desc = "Run a Python script or command sequence.",
+        long_desc  = ("Script functions are Python functions provided as /path/to/file.py::func. "
+                      "See `help attach' for more information on such functions."
+                      "\n\n"
+                      "Command files are text files with contain a sequence of newline-separated "
+                      "commands to execute in order. `run commands <file>' is equivalent to typing "
+                      "out each command in <file> into this command prompt."),
+        subcommands = [
+            Command(
+                name       = "script",
+                callback   = CommandCallbacks.callback_run_script,
+                usage      = "run script <func>",
+                short_desc = "Run a Python function.",
+                arg_types  = [CommandTypes.function]
+            ),
+            Command(
+                name       = "commands",
+                callback   = CommandCallbacks.callback_run_commands,
+                usage      = "run commands <file>",
+                short_desc = "Run a sequence of CLI commands from a file.",
+                arg_types  = [CommandTypes.string]
+            )
+        ]
     ),
     Command(
         name       = "quit",
@@ -1115,6 +1295,24 @@ class Shell(cmd.Cmd):
 
 
     do_EOF = CommandCallbacks.callback_quit
+
+
+    def do_help(self, arg_str: str) -> None:
+        """help [command [subcommand...]] -- Describe a command or list all commands."""
+        tokens: list = arg_str.split()
+        if (len(tokens) == 0):
+            super().do_help("")
+            return
+
+        command: Command | None = resolve_command(COMMANDS, tokens)
+        if (command is None):
+            self.stdout.write(f"Undefined command `{' '.join(tokens)}'\n")
+            return
+        print_command_help(self, command)
+
+
+    def complete_help(self, text: str, line: str, begidx: int, _endidx: int) -> list:
+        return complete_path(COMMANDS, line[:begidx].split()[1:], text)
 
 
     def print_topics(self, header, cmds, _unused1, _unused2):
