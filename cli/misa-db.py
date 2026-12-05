@@ -6,12 +6,16 @@ import base64
 import binascii
 import cmd
 from dataclasses import dataclass, field, fields
+from enum import StrEnum
+import importlib.util
+from importlib.machinery import ModuleSpec
 import os
 import re
 import readline
 import subprocess
 from subprocess import CompletedProcess, Popen
 from tempfile import TemporaryDirectory
+from types import ModuleType
 from typing import Any, Callable, ClassVar, Final, Iterator
 from helpers import format_subprocess_output, get_extn_bits, SmartHelpFormatter
 
@@ -340,6 +344,12 @@ class StateRegisters(CheckedRecord):
 
 @dataclass
 class State(CheckedRecord):
+
+    SCALAR_FIELDS: ClassVar[tuple] = (
+        "halted", "inSyscall", "syscallPrivs", "inInterrupt",
+        "intPending", "intRscratch", "intFlags", "intPrivs", "pc"
+    )
+
     halted: bool      = Checked(StateTypes.boolean, False)
     inSyscall: bool   = Checked(StateTypes.boolean, False)
     syscallPrivs: int = Checked(StateTypes.integer(0x0000, 0xFFFF), 0x0000)
@@ -365,11 +375,7 @@ class State(CheckedRecord):
 
 
     def serialize(self) -> str:
-        SCALAR_FIELDS: Final = (
-            "halted", "inSyscall", "syscallPrivs", "inInterrupt",
-            "intPending", "intRscratch", "intFlags", "intPrivs", "pc"
-        )
-        lines: list = [format_scalar(name, getattr(self, name)) for name in SCALAR_FIELDS]
+        lines: list = [format_scalar(name, getattr(self, name)) for name in self.SCALAR_FIELDS]
 
         lines.append("special:")
         lines += [f"  {f.name} : {getattr(self.special, f.name):#06x}"
@@ -390,8 +396,20 @@ class State(CheckedRecord):
         return "\n".join(lines) + "\n"
 
 
-    def deserialize(self, string: str) -> None:
+    def snapshot(self) -> tuple:
+        return (
+            tuple(getattr(self, name) for name in self.SCALAR_FIELDS),
+            tuple(getattr(self.special, f.name) for f in fields(self.special)),
+            tuple(getattr(self.registers, f.name) for f in fields(self.registers)),
+            tuple(self.mpu.store),
+            tuple(self.caps.store),
+            bytes(self.memory.store)
+        )
+
+
+    def deserialize(self, string: str) -> list:
         section: str = ""
+        writes: list = []
 
         for number, raw in enumerate(string.splitlines(), start = 1):
             line: str = raw.strip()
@@ -427,8 +445,73 @@ class State(CheckedRecord):
                     self.mpu[key] = value
                 else:
                     self.memory[key] = value
+                    writes.append(parse_int(key))
             except ValueError as e:
                 raise ValueError(f"line {number}: {e}") from e
+
+        return writes
+
+
+class AttachmentTrigger(StrEnum):
+    STEP = "step"
+    WRITE = "write"
+
+
+@dataclass
+class Attachment:
+    trigger: AttachmentTrigger
+    function: Callable
+    ranges: list | None = None
+
+
+class AttachmentError(Exception):
+    pass
+
+
+def function_name(function: Callable) -> str:
+    path: str = getattr(getattr(function, "__code__", None), "co_filename", "")
+    name: str = getattr(function, "__name__", repr(function))
+    return f"{path}{FUNCTION_SEPARATOR}{name}" if (len(path) > 0) else name
+
+
+def format_ranges(ranges: list | None) -> str:
+    if (ranges is None):
+        return "any address"
+    return "; ".join(f"{start:#06x}" if (start == stop) else f"{start:#06x} - {stop:#06x}"
+                     for start, stop in ranges)
+
+
+def set_attachment(shell: "Shell", attachment: Attachment) -> None:
+    shell.attachments = [
+        a for a in shell.attachments
+        if (a.trigger != attachment.trigger or a.function is not attachment.function)
+    ]
+    shell.attachments.append(attachment)
+
+
+def attachment_fires(attachment: Attachment, writes: list) -> bool:
+    if (attachment.trigger == AttachmentTrigger.STEP):
+        return True
+    if (attachment.ranges is None):
+        return len(writes) > 0
+    return any(start <= address <= stop
+               for address in writes
+               for start, stop in attachment.ranges)
+
+
+def fire_attachments(shell: "Shell", writes: list) -> bool:
+    firing: list = [a for a in shell.attachments if attachment_fires(a, writes)]
+    if (len(firing) == 0):
+        return False
+
+    before: tuple = shell.state.snapshot()
+    for attachment in firing:
+        try:
+            attachment.function(shell.state)
+        except Exception as e:
+            raise AttachmentError(f"Attachment '{function_name(attachment.function)}' failed "
+                                  f"({type(e).__name__}: {e})") from e
+    return shell.state.snapshot() != before
 
 
 MISA_SPEC: Final = "misa-spec-exe"
@@ -571,37 +654,53 @@ class Spec:
             shell.stdout.write("Simulator is halted.\n")
             return
 
-        try:
-            process: Popen = Spec.trace(shell, limit)
-        except OSError as e:
-            shell.stdout.write(f"{MISA_SPEC}: {e.strerror}\n")
-            return
-
-        records: Iterator = Spec.records(process)
-        first: str | None = None
+        remaining: int | None = limit
         steps: int = 0
         hit: int | None = None
         stopped: str = ""
 
-        try:
-            first = next(records, None)
-            if (first is not None):
-                shell.state.deserialize(first)
-                for record in records:
-                    shell.state.deserialize(record)
-                    steps += 1
-                    if (shell.state.pc in shell.breakpoints):
-                        hit = shell.state.pc
-                        break
-        except KeyboardInterrupt:
-            stopped = f"Interrupted after {steps} steps."
-        except ValueError as e:
-            stopped = f"{MISA_SPEC} reported a record misa-db cannot read ({e})."
+        while True:
+            try:
+                process: Popen = Spec.trace(shell, remaining)
+            except OSError as e:
+                shell.stdout.write(f"{MISA_SPEC}: {e.strerror}\n")
+                return
 
-        errors: str = Spec.close(process)
-        if (first is None):
-            shell.stdout.write(f"{tool_error(MISA_SPEC, errors)}\n")
-            return
+            records: Iterator = Spec.records(process)
+            first: str | None = None
+            mutated: bool = False
+
+            try:
+                first = next(records, None)
+                if (first is not None):
+                    shell.state.deserialize(first)
+                    for record in records:
+                        writes: list = shell.state.deserialize(record)
+                        steps += 1
+                        if (remaining is not None):
+                            remaining -= 1
+
+                        mutated = fire_attachments(shell, writes)
+                        if (shell.state.pc in shell.breakpoints):
+                            hit = shell.state.pc
+                            break
+                        if (mutated):
+                            break
+            except KeyboardInterrupt:
+                stopped = f"Interrupted after {steps} steps."
+            except AttachmentError as e:
+                stopped = f"{e} after {steps} steps."
+            except ValueError as e:
+                stopped = f"{MISA_SPEC} reported a record misa-db cannot read ({e})."
+
+            errors: str = Spec.close(process)
+            if (first is None):
+                shell.stdout.write(f"{tool_error(MISA_SPEC, errors)}\n")
+                return
+
+            if (not (mutated and hit is None and len(stopped) == 0
+                     and not shell.state.halted and remaining != 0)):
+                break
 
         if (len(stopped) > 0):
             shell.stdout.write(f"{stopped}\n")
@@ -861,12 +960,33 @@ class CommandCallbacks:
 
     @staticmethod
     def callback_delete_attachment(shell: "Shell", args: list) -> None:
-        pass  # TODO
+        if (args[0] is None):
+            shell.attachments.clear()
+            shell.stdout.write("All attachments removed.\n")
+            return
+
+        name: str = function_name(args[0])
+        kept: list = [a for a in shell.attachments if a.function is not args[0]]
+        removed: int = len(shell.attachments) - len(kept)
+        shell.attachments = kept
+        shell.stdout.write(
+            f"Removed {removed} attachment{'' if (removed == 1) else 's'} for {name}.\n"
+            if (removed > 0) else f"Nothing is attached for {name}.\n"
+        )
 
 
     @staticmethod
     def callback_info_attachments(shell: "Shell", _: list) -> None:
-        pass  # TODO
+        if (len(shell.attachments) == 0):
+            shell.stdout.write("No attachments set.\n")
+            return
+
+        for attachment in shell.attachments:
+            shell.stdout.write(f"  {attachment.trigger:<6} "
+                               f"{function_name(attachment.function)}")
+            if (attachment.trigger == AttachmentTrigger.WRITE):
+                shell.stdout.write(f" ({format_ranges(attachment.ranges)})")
+            shell.stdout.write("\n")
 
 
     @staticmethod
@@ -927,12 +1047,15 @@ class CommandCallbacks:
 
     @staticmethod
     def callback_attach_step(shell: "Shell", args: list) -> None:
-        pass  # TODO
+        set_attachment(shell, Attachment(AttachmentTrigger.STEP, args[0]))
+        shell.stdout.write(f"Attached {function_name(args[0])} after every step.\n")
 
 
     @staticmethod
     def callback_attach_write(shell: "Shell", args: list) -> None:
-        pass  # TODO
+        set_attachment(shell, Attachment(AttachmentTrigger.WRITE, args[0], args[1]))
+        shell.stdout.write(f"Attached {function_name(args[0])} after writes to "
+                           f"{format_ranges(args[1])}.\n")
 
 
     @staticmethod
@@ -950,6 +1073,31 @@ class CommandCallbacks:
         readline.write_history_file(HISTORY_FILE)
         shell.stdout.write("Goodbye.\n")
         return True
+
+
+FUNCTION_SEPARATOR: Final = "::"
+
+
+def load_module(shell: "Shell", path: str) -> ModuleType:
+    full_path: str = os.path.abspath(path)
+    if (full_path in shell.modules):
+        return shell.modules[full_path]
+
+    name: str = os.path.splitext(os.path.basename(full_path))[0]
+    spec: ModuleSpec | None = importlib.util.spec_from_file_location(name, full_path)
+    if (spec is None or spec.loader is None):
+        raise ValueError(f"'{path}' is not a Python module")
+
+    module: ModuleType = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except OSError as e:
+        raise ValueError(f"'{path}' could not be read ({e.strerror})") from e
+    except Exception as e:
+        raise ValueError(f"'{path}' failed to load ({type(e).__name__}: {e})") from e
+
+    shell.modules[full_path] = module
+    return module
 
 
 class CommandTypes:
@@ -1006,17 +1154,50 @@ class CommandTypes:
 
 
     @staticmethod
-    def address_set(shell: "Shell", string: str) -> list:
-        ranges: list = string.split(";")
-        parsed: list = []
-        for r in ranges:
-            parsed.append(CommandTypes.address_range(shell, r))
-        return parsed
+    def watch_range(shell: "Shell", string: str) -> (int, int):
+        parts: list = string.split(",")
+        if (len(parts) not in {1, 2} or any(len(p) == 0 for p in parts)):
+            raise ValueError(
+                f"Watch range '{string}' is not <start>[,<stop>] or <start>[,<+count>]"
+            )
+
+        start: int = CommandTypes.symbol(shell, parts[0])
+        if (len(parts) == 1):
+            stop: int = start
+        elif (parts[1].startswith("+")):
+            count: int = CommandTypes.count(shell, parts[1][1:])
+            if (count == 0):
+                raise ValueError(f"Watch range '{string}' covers no addresses")
+            stop: int = start + count - 1
+        else:
+            stop: int = CommandTypes.symbol(shell, parts[1])
+
+        if (stop < start):
+            raise ValueError(f"Watch range '{string}' ends before it starts")
+        if (not 0 <= start <= stop < ADDRESS_SPACE):
+            raise ValueError(f"Watch range '{string}' is outside the address space "
+                             f"({0:#x} to {ADDRESS_SPACE - 1:#x})")
+        return (start, stop)
+
+
+    @staticmethod
+    def watch_set(shell: "Shell", string: str) -> list:
+        return [CommandTypes.watch_range(shell, r) for r in string.split(";")]
 
 
     @staticmethod
     def function(shell: "Shell", string: str) -> Callable:
-        pass  # TODO
+        path, separator, name = string.partition(FUNCTION_SEPARATOR)
+        if (len(separator) == 0 or len(path) == 0 or len(name) == 0):
+            raise ValueError(f"Function '{string}' is not "
+                             f"<file>{FUNCTION_SEPARATOR}<function>")
+
+        function: Any = getattr(load_module(shell, path), name, None)
+        if (function is None):
+            raise ValueError(f"Function '{name}' is not defined in '{path}'")
+        if (not callable(function)):
+            raise ValueError(f"'{name}' in '{path}' is not a function")
+        return function
 
 
 COMMANDS: Final = [
@@ -1268,13 +1449,14 @@ COMMANDS: Final = [
                               "writes to specific addresses. <start> specifies a byte address "
                               "to begin checking, and <stop> specifies an end address (inclusive) "
                               "or <+count> specifies a number of bytes from <start> to check. "
+                              "A <start> given on its own checks exactly that one address. "
                               "Multiple ranges can be specified this way, separated by semicolons."
                               "\n\n"
                               "If a symbol file has been loaded and still exists on disk, symbol "
                               "names can also be used as the <start> and <stop> parameters. Symbol "
                               "to address translation will be performed using the most "
                               "recently-loaded symbol definitions."),
-                arg_types  = [CommandTypes.function, CommandTypes.address_set],
+                arg_types  = [CommandTypes.function, CommandTypes.watch_set],
                 last_optional = True,
                 last_default  = None
             )
@@ -1378,6 +1560,8 @@ class Shell(cmd.Cmd):
         self.symbols: dict = {}
         self.breakpoints: set = set()
         self.last_sym_file: str | None = None
+        self.modules: dict = {}
+        self.attachments: list = []
 
         if (binary_file is None):
             started, output = Spec.restart(self, memmap_file)
