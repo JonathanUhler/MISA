@@ -846,13 +846,22 @@ class CommandCallbacks:
 
 
     @staticmethod
-    def callback_delete(shell: "Shell", args: list) -> None:
+    def callback_delete_breakpoint(shell: "Shell", args: list) -> None:
         if (args[0] is None):
             shell.breakpoints.clear()
             shell.stdout.write("All breakpoints cleared.\n")
         else:
+            removed: True = args[0] in shell.breakpoints
             shell.breakpoints.discard(args[0])
-            shell.stdout.write(f"Breakpoint at {args[0]:#06x} removed.\n")
+            shell.stdout.write(
+                f"Breakpoint at {args[0]:#06x} removed.\n" if removed else
+                f"No breakpoint set at {args[0]:#06x}.\n"
+            )
+
+
+    @staticmethod
+    def callback_delete_attachment(shell: "Shell", args: list) -> None:
+        pass  # TODO
 
 
     @staticmethod
@@ -978,15 +987,20 @@ class CommandTypes:
     @staticmethod
     def address_range(shell: "Shell", string: str) -> (int, int):
         parts: list = string.split(",")
-        if (len(parts) != 2):
-            raise ValueError(f"Address range '{string}' is not <start>,<stop> or <start>,<+count>")
+        if (len(parts) not in {1, 2}):
+            raise ValueError(
+                f"Address range '{string}' is not <start>[,<stop>] or <start>[,<+count>]"
+            )
 
         start: int = CommandTypes.symbol(shell, parts[0])
-        if (parts[1].startswith("+")):
-            count: int = CommandTypes.integer(shell, parts[1][1:])
-            stop: int = start + count
+        if (len(parts) == 1):
+            stop: int = start + 16
         else:
-            stop: int = CommandTypes.symbol(shell, parts[1])
+            if (parts[1].startswith("+")):
+                count: int = CommandTypes.integer(shell, parts[1][1:])
+                stop: int = start + count
+            else:
+                stop: int = CommandTypes.symbol(shell, parts[1])
 
         return (start, stop)
 
@@ -1071,8 +1085,7 @@ COMMANDS: Final = [
                          "translation will be performed using the most recently-loaded symbol "
                          "definitions."),
         arg_types     = [CommandTypes.address_range],
-        last_optional = True,
-        last_default  = None
+        last_optional = True
     ),
     Command(
         name       = "reset",
@@ -1135,8 +1148,8 @@ COMMANDS: Final = [
     Command(
         name          = "delete",
         aliases       = ["del", "d"],
-        callback      = CommandCallbacks.callback_delete,
-        usage         = "delete [addr|sym|func]",
+        callback      = None,
+        usage         = "delete <breakpoint|attachment>",
         short_desc    = "Remove a breakpoint or attached function.",
         long_desc     = ("Breakpoints may be deleted either by specifying an absolute address in "
                          "memory of an existing breakpoint or by specifying the name of a symbol "
@@ -1147,11 +1160,29 @@ COMMANDS: Final = [
                          "Attached functions must be deleted by providing the path, module, and "
                          "function name used in the `attach' command."
                          "\n\n"
-                         "All breakpoints and attached functions can be deleted by specifying "
-                         "`delete' with no arguments. If a specified breakpoint or attached "
-                         "function does not exist, nothing will be deleted."),
-        arg_types     = [CommandTypes.symbol],
-        last_optional = True
+                         "All breakpoints and attached functions can be deleted by omitting the "
+                         "optional argument. If a specified breakpoint or attached function does "
+                         "not exist, nothing will be deleted."),
+        subcommands   = [
+            Command(
+                name          = "breakpoint",
+                aliases       = ["break", "b"],
+                callback      = CommandCallbacks.callback_delete_breakpoint,
+                usage         = "delete breakpoint [addr|sym]",
+                short_desc    = "Remove a specific breakpoint or all breakpoints.",
+                arg_types     = [CommandTypes.symbol],
+                last_optional = True
+            ),
+            Command(
+                name          = "attachment",
+                aliases       = ["attach", "a"],
+                callback      = CommandCallbacks.callback_delete_attachment,
+                usage         = "delete attachment [func]",
+                short_desc    = "Remove attachments with a specific function or all functions.",
+                arg_types     = [CommandTypes.function],
+                last_optional = True
+            )
+        ]
     ),
     Command(
         name       = "info",
@@ -1235,7 +1266,7 @@ COMMANDS: Final = [
                 long_desc  = ("By default, the callback will run after every write performed with "
                               "the `ST' instruction. Optionally, the trigger can be limited to "
                               "writes to specific addresses. <start> specifies a byte address "
-                              "to begin checking, and <stop> specifies an end address (exclusive) "
+                              "to begin checking, and <stop> specifies an end address (inclusive) "
                               "or <+count> specifies a number of bytes from <start> to check. "
                               "Multiple ranges can be specified this way, separated by semicolons."
                               "\n\n"
@@ -1340,8 +1371,10 @@ class Shell(cmd.Cmd):
                  extns: int = 0x0000) -> None:
         super().__init__()
         self.workdir: TemporaryDirectory = TemporaryDirectory(prefix = "misa-db-")
+
         self.state: State = State()
         self.state.special.extns = extns
+
         self.symbols: dict = {}
         self.breakpoints: set = set()
         self.last_sym_file: str | None = None
