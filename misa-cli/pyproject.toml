@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "misa-cli"
+version = "0.1.0.0"
+description = "MISA toolchain CLI wrappers and other helpful programs."
+requires-python = ">=3.11"
+
+[project.scripts]
+misa-ar = "misa_cli.misa_ar:main"
+misa-as = "misa_cli.misa_as:main"
+misa-db = "misa_cli.misa_db:main"
+misa-ld = "misa_cli.misa_ld:main"
+misa-nm = "misa_cli.misa_nm:main"
+misa-objdump = "misa_cli.misa_objdump:main"
+misa-pr = "misa_cli.misa_pr:main"
+misa-spec = "misa_cli.misa_spec:main"
