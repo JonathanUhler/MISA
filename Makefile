@@ -23,23 +23,10 @@ docs:
 	cd docs/arch && quarto render --to pdf && cp _book/*.pdf ..
 
 
-vpath %.py cli
-
-CLI_SCRIPTS := $(wildcard cli/misa-*.py)
-CLI_TARGETS := $(patsubst cli/misa-%.py, $(INSTALL_DIR)/misa-%, $(CLI_SCRIPTS))
-
-
-install: $(CLI_TARGETS)
+install:
 	@mkdir -p $(INSTALL_DIR)
-	cp cli/helpers.py $(INSTALL_DIR)
 	cp misa-spec/.lake/build/bin/misa-spec-exe $(INSTALL_DIR)
 	stack install --work-dir $(BUILD_DIR) --local-bin-path $(INSTALL_DIR)
-
-
-$(INSTALL_DIR)/%: %.py
-	@mkdir -p $(INSTALL_DIR)
-	cp $< $@
-	chmod +x $@
 
 
 clean:

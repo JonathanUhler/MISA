@@ -1,0 +1,241 @@
+#!/usr/bin/python3
+
+
+"""
+Functional implementations of misa-db shell commands.
+
+Every callback takes the shell and the list of values its command's arg_types produced, and
+reports to the user by writing to shell.stdout rather than printing, so a command file or a test
+can capture the output.
+
+Author: Jonathan Uhler
+"""
+
+
+from dataclasses import fields
+import re
+from typing import Final, TYPE_CHECKING
+from misa_cli.tools import Tool, run_tool
+from misa_cli.misa_db.attachment import Attachment, AttachmentTrigger
+from misa_cli.misa_db.pyfunc import PyFunction
+from misa_cli.misa_db.spec import Spec
+
+if (TYPE_CHECKING):
+    from misa_cli.misa_db.shell import Shell
+
+
+class CommandCallbacks:
+
+    @staticmethod
+    def callback_load(shell: "Shell", args: list) -> None:
+        loaded, output = Spec.load(shell, args[0], args[1], memmap = None)
+        if (not loaded):
+            shell.stdout.write(f"{output}\n")
+            return
+        shell.stdout.write(f"PC = {shell.state.pc:#06x}\n")
+
+
+    @staticmethod
+    def callback_symbol_file(shell: "Shell", args: list) -> None:
+        named, output = run_tool([Tool.NM, args[0]])
+        if (not named):
+            shell.stdout.write(f"{output}\n")
+            return
+
+        new_symbols: dict = {
+            sym: int(addr, 16)
+            for addr, sym in re.findall(r"<- ([0-9a-fA-F]{4}) ([a-zA-Z0-9_]+)", output)
+        }
+        shell.symbols.update(new_symbols)
+        shell.last_sym_file = args[0]
+        shell.stdout.write(f"Imported {len(new_symbols)} new symbols\n")
+
+
+    @staticmethod
+    def callback_disassemble(shell: "Shell", args: list) -> None:
+        if (args[0] is None):
+            start, stop = max(0x0000, shell.state.pc - 8), min(0xFFFF, shell.state.pc + 16)
+        else:
+            start, stop = args[0]
+
+        sym_file_options: list = \
+            ["-g", f"{shell.last_sym_file}"] if shell.last_sym_file is not None else []
+        disassembled, output = run_tool(
+            [
+                Tool.OBJDUMP, "-D", Spec.memory_path(shell),
+                "--start-address", f"{start}",
+                "--stop-address", f"{stop}",
+                *sym_file_options
+            ])
+        if (not disassembled):
+            shell.stdout.write(f"{output}\n")
+            return
+
+        pc_str: str = "0x{:04X}".format(shell.state.pc)
+        lines_with_pc: list = [
+            ("->" if line.startswith(pc_str) else "  ") + "  " + line
+            for line in output.splitlines()
+        ]
+        shell.stdout.write("\n".join(lines_with_pc) + "\n")
+
+
+    @staticmethod
+    def callback_reset(shell: "Shell", _: list) -> None:
+        reset, output = Spec.restart(shell, memmap = None)
+        if (not reset):
+            shell.stdout.write(f"{output}\n")
+            return
+        shell.stdout.write(f"PC = {shell.state.pc:#06x}\n")
+
+
+    @staticmethod
+    def callback_step(shell: "Shell", args: list) -> None:
+        Spec.resume(shell, args[0])
+
+
+    @staticmethod
+    def callback_continue(shell: "Shell", _: list) -> None:
+        Spec.resume(shell, None)
+
+
+    @staticmethod
+    def callback_interrupt(shell: "Shell", _: list) -> None:
+        shell.state.intPending = True
+        shell.stdout.write("Interrupt is pending.\n")
+
+
+    @staticmethod
+    def callback_breakpoint(shell: "Shell", args: list) -> None:
+        shell.breakpoints.add(args[0])
+        shell.stdout.write(f"Breakpoint set at {args[0]:#06x}.\n")
+
+
+    @staticmethod
+    def callback_delete_breakpoint(shell: "Shell", args: list) -> None:
+        if (args[0] is None):
+            shell.breakpoints.clear()
+            shell.stdout.write("All breakpoints cleared.\n")
+        else:
+            removed: True = args[0] in shell.breakpoints
+            shell.breakpoints.discard(args[0])
+            shell.stdout.write(
+                f"Breakpoint at {args[0]:#06x} removed.\n" if removed else
+                f"No breakpoint set at {args[0]:#06x}.\n"
+            )
+
+
+    @staticmethod
+    def callback_delete_attachment(shell: "Shell", args: list) -> None:
+        if (args[0] is None):
+            shell.attachments.clear()
+            shell.stdout.write("All attachments removed.\n")
+            return
+
+        name: str = PyFunction.name(args[0])
+        removed: int = shell.attachments.remove(args[0])
+        shell.stdout.write(
+            f"Removed {removed} attachment{'' if (removed == 1) else 's'} for {name}.\n"
+            if (removed > 0) else f"Nothing is attached for {name}.\n"
+        )
+
+
+    @staticmethod
+    def callback_info_attachments(shell: "Shell", _: list) -> None:
+        if (len(shell.attachments) == 0):
+            shell.stdout.write("No attachments set.\n")
+            return
+
+        for attachment in shell.attachments:
+            shell.stdout.write(f"  {attachment.trigger:<6} "
+                               f"{PyFunction.name(attachment.function)}")
+            if (attachment.trigger == AttachmentTrigger.WRITE):
+                shell.stdout.write(f" ({attachment.format_ranges()})")
+            shell.stdout.write("\n")
+
+
+    @staticmethod
+    def callback_info_registers(shell: "Shell", _: list) -> None:
+        PER_LINE: Final = 2
+
+        for index, reg in enumerate(fields(shell.state.registers)):
+            val: int = getattr(shell.state.registers, reg.name)
+            shell.stdout.write(f"  {reg.name.upper():<12} {val:#04x}  ({val:3d})")
+            if ((index + 1) % PER_LINE == 0):
+                shell.stdout.write("\n")
+
+        shell.stdout.write("\n")
+
+        for csr in fields(shell.state.special):
+            val = getattr(shell.state.special, csr.name)
+            shell.stdout.write(f"  {csr.name.upper():<8} {val:#06x}  ({val:5d})\n")
+
+        shell.stdout.write(f"  {'PC':<8} {shell.state.pc:#06x}  ({shell.state.pc:5d})\n")
+
+
+    @staticmethod
+    def callback_info_breakpoints(shell: "Shell", _: list) -> None:
+        if (len(shell.breakpoints) == 0):
+            shell.stdout.write("No breakpoints set.\n")
+            return
+
+        for addr in sorted(shell.breakpoints):
+            shell.stdout.write(f"  {addr:#06x}")
+            sym: str = next((k for k, v in shell.symbols.items() if v == addr), None)
+            if (sym is not None):
+                shell.stdout.write(f" ({sym})")
+            shell.stdout.write("\n")
+
+
+    @staticmethod
+    def callback_examine(shell: "Shell", args: list) -> None:
+        PER_LINE: Final = 8
+        address, count = args[0], args[1]
+        address_space: int = len(shell.state.memory)
+
+        if (not 0 <= address < address_space):
+            shell.stdout.write(f"{address:#x} is outside the address space "
+                               f"({0:#x} to {address_space - 1:#x})\n")
+            return
+
+        for start in range(address, min(address + count, address_space), PER_LINE):
+            chunk: list = shell.state.memory[start : min(start + PER_LINE,
+                                                         address + count,
+                                                         address_space)]
+            hex_part: str = " ".join(f"{b:02x}" for b in chunk)
+            shell.stdout.write(f"  {start:#06x}:  {hex_part}\n")
+
+
+    @staticmethod
+    def callback_set(shell: "Shell", args: list) -> None:
+        pass  # TODO
+
+
+    @staticmethod
+    def callback_attach_step(shell: "Shell", args: list) -> None:
+        shell.attachments.set(Attachment(AttachmentTrigger.STEP, args[0]))
+        shell.stdout.write(f"Attached {PyFunction.name(args[0])} after every step.\n")
+
+
+    @staticmethod
+    def callback_attach_write(shell: "Shell", args: list) -> None:
+        attachment: Attachment = Attachment(AttachmentTrigger.WRITE, args[0], args[1])
+        shell.attachments.set(attachment)
+        shell.stdout.write(f"Attached {PyFunction.name(args[0])} after writes to "
+                           f"{attachment.format_ranges()}.\n")
+
+
+    @staticmethod
+    def callback_run_script(shell: "Shell", args: list) -> None:
+        pass  # TODO
+
+
+    @staticmethod
+    def callback_run_commands(shell: "Shell", args: list) -> None:
+        pass  # TODO
+
+
+    @staticmethod
+    def callback_quit(shell: "Shell", _: list) -> None:
+        shell.save_history()
+        shell.stdout.write("Goodbye.\n")
+        return True
