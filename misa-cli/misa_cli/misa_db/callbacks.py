@@ -235,7 +235,7 @@ class CommandCallbacks:
     @staticmethod
     def callback_run_function(shell: "Shell", args: list) -> None:
         try:
-            args[0](shell.state)
+            args[0](shell.state)  # TODO: shell.state might be mutated
         except Exception as e:
             shell.stdout.write(
                 f"Function '{PyFunction.name(args[0])}' failed ({type(e).__name__}: {e})"
