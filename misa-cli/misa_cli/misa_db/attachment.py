@@ -20,8 +20,9 @@ from misa_cli.misa_db.state import State
 
 
 class AttachmentTrigger(StrEnum):
-    STEP = "step"
-    WRITE = "write"
+    BREAKPOINT: str = "breakpoint"
+    STEP: str = "step"
+    WRITE: str = "write"
 
 
 class AttachmentError(Exception):
@@ -35,21 +36,35 @@ class Attachment:
     ranges: list | None = None
 
 
-    def format_ranges(self) -> str:
-        if (self.ranges is None):
-            return "any address"
-        return "; ".join(f"{start:#06x}" if (start == stop) else f"{start:#06x} - {stop:#06x}"
-                         for start, stop in self.ranges)
+    def format_ranges(self, shell: "Shell") -> str:
+        if (self.ranges is None or len(self.ranges) == 0):
+            return f"any {self.trigger}"
+        parts: list = []
+        for r in self.ranges:
+            start, stop = r if isinstance(r, tuple) else (r, r)
+            start_sym: str = next(
+                (k for k, v in shell.symbols.items() if v == start), f"{start:#06x}"
+            )
+            stop_sym: str = next(
+                (k for k, v in shell.symbols.items() if v == stop), f"{stop:#06x}"
+            )
+            parts.append(start_sym if start == stop else f"{start_sym} - {stop_sym}")
+        return "; ".join(parts)
 
 
-    def _fires(self, writes: list) -> bool:
+    def _fires(self, shell: "Shell", writes: list) -> bool:
+        if (self.trigger == AttachmentTrigger.BREAKPOINT):
+            if (self.ranges is None):
+                return shell.state.pc in shell.breakpoints
+            return shell.state.pc in self.ranges
         if (self.trigger == AttachmentTrigger.STEP):
             return True
-        if (self.ranges is None):
-            return len(writes) > 0
-        return any(start <= address <= stop
-                   for address in writes
-                   for start, stop in self.ranges)
+        if (self.trigger == AttachmentTrigger.WRITE):
+            if (self.ranges is None):
+                return len(writes) > 0
+            return any(start <= address <= stop
+                       for address in writes
+                       for start, stop in self.ranges)
 
 
 class Attachments:
@@ -85,8 +100,9 @@ class Attachments:
         self.store.clear()
 
 
-    def fire(self, state: State, writes: list) -> bool:
-        firing: list = [a for a in self.store if a._fires(writes)]
+    def fire(self, shell: "Shell", writes: list) -> bool:
+        state: State = shell.state
+        firing: list = [a for a in self.store if a._fires(shell, writes)]
         if (len(firing) == 0):
             return False
 

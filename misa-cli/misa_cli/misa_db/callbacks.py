@@ -148,8 +148,8 @@ class CommandCallbacks:
         for attachment in shell.attachments:
             shell.stdout.write(f"  {attachment.trigger:<6} "
                                f"{PyFunction.name(attachment.function)}")
-            if (attachment.trigger == AttachmentTrigger.WRITE):
-                shell.stdout.write(f" ({attachment.format_ranges()})")
+            if (attachment.trigger in {AttachmentTrigger.BREAKPOINT, AttachmentTrigger.WRITE}):
+                shell.stdout.write(f" ({attachment.format_ranges(shell)})")
             shell.stdout.write("\n")
 
 
@@ -211,6 +211,14 @@ class CommandCallbacks:
 
 
     @staticmethod
+    def callback_attach_breakpoint(shell: "Shell", args: list) -> None:
+        attachment: Attachment = Attachment(AttachmentTrigger.BREAKPOINT, args[0], args[1])
+        shell.attachments.set(attachment)
+        shell.stdout.write(f"Attached {PyFunction.name(args[0])} after PC reaches "
+                           f"{attachment.format_ranges(shell)}.\n")
+
+
+    @staticmethod
     def callback_attach_step(shell: "Shell", args: list) -> None:
         shell.attachments.set(Attachment(AttachmentTrigger.STEP, args[0]))
         shell.stdout.write(f"Attached {PyFunction.name(args[0])} after every step.\n")
@@ -221,12 +229,17 @@ class CommandCallbacks:
         attachment: Attachment = Attachment(AttachmentTrigger.WRITE, args[0], args[1])
         shell.attachments.set(attachment)
         shell.stdout.write(f"Attached {PyFunction.name(args[0])} after writes to "
-                           f"{attachment.format_ranges()}.\n")
+                           f"{attachment.format_ranges(shell)}.\n")
 
 
     @staticmethod
-    def callback_run_script(shell: "Shell", args: list) -> None:
-        pass  # TODO
+    def callback_run_function(shell: "Shell", args: list) -> None:
+        try:
+            args[0](shell.state)
+        except Exception as e:
+            shell.stdout.write(
+                f"Function '{PyFunction.name(args[0])}' failed ({type(e).__name__}: {e})"
+            )
 
 
     @staticmethod

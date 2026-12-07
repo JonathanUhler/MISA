@@ -195,6 +195,11 @@ class CommandTypes:
 
 
     @staticmethod
+    def symbol_set(shell: "Shell", string: str)-> list:
+        return [CommandTypes.symbol(shell, r) for r in string.split(";")]
+
+
+    @staticmethod
     def address_range(shell: "Shell", string: str) -> (int, int):
         parts: list = string.split(",")
         if (len(parts) not in {1, 2}):

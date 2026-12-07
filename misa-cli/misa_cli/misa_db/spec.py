@@ -165,7 +165,7 @@ class Spec:
                         if (remaining is not None):
                             remaining -= 1
 
-                        mutated = shell.attachments.fire(shell.state, writes)
+                        mutated = shell.attachments.fire(shell, writes)
                         if (shell.state.pc in shell.breakpoints):
                             hit = shell.state.pc
                             break

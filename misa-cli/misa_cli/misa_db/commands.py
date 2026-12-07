@@ -236,7 +236,7 @@ COMMANDS: Final = [
     Command(
         name       = "attach",
         callback   = None,
-        usage      = "attach <step|write>",
+        usage      = "attach <breakpoint|step|write>",
         short_desc = "Attach a callback function to execute after a particular trigger condition.",
         long_desc  = ("Callback functions are Python functions provided as /path/to/file.py::func. "
                       "Relative paths are permitted (file.py::func), and are relative to the "
@@ -246,7 +246,31 @@ COMMANDS: Final = [
                       "by reference, and may be modified by the callback function."),
         subcommands = [
             Command(
+                name       = "breakpoint",
+                aliases    = ["break", "b"],
+                callback   = CommandCallbacks.callback_attach_breakpoint,
+                usage      = "attach breakpoint <func> [sym;...]",
+                short_desc = "Attach a callback function to execute after the PC reaches a value.",
+                long_desc  = ("By default, the callback will run after the PC reaches any "
+                              "breakpoint address set with `breakpoint'. The attachment trigger "
+                              "is dynamic, and depends on the list of set breakpoints; deleting "
+                              "breakpoints will cause the attachment to no longer trigger for "
+                              "those addresses."
+                              "\n\n"
+                              "A list of one or more symbol names/addresses (separated by "
+                              "semicolons) can be provided instead. The attached function will be "
+                              "called every time the PC is set to one of those addresses (i.e. "
+                              "before the instruction at that address is executed). Despite the "
+                              "name of this command, breakpoints do NOT affect when functions "
+                              "added with `attach breakpoint <func> <sym;...>' are called. They "
+                              "will always be called when the PC reaches one of `sym;...', even "
+                              "if no breakpoint is defined there"),
+                arg_types  = [CommandTypes.function, CommandTypes.symbol_set],
+                last_optional = True
+            ),
+            Command(
                 name       = "step",
+                aliases    = ["s"],
                 callback   = CommandCallbacks.callback_attach_step,
                 usage      = "attach step <func>",
                 short_desc = "Attach a callback function execute after every simulator step",
@@ -254,6 +278,7 @@ COMMANDS: Final = [
             ),
             Command(
                 name       = "write",
+                aliases    = ["w"],
                 callback   = CommandCallbacks.callback_attach_write,
                 usage      = "attach write <func> [start,[stop|+count];...]",
                 short_desc = "Attach a callback function execute after writes.",
@@ -270,15 +295,14 @@ COMMANDS: Final = [
                               "to address translation will be performed using the most "
                               "recently-loaded symbol definitions."),
                 arg_types  = [CommandTypes.function, CommandTypes.watch_set],
-                last_optional = True,
-                last_default  = None
+                last_optional = True
             )
         ]
     ),
     Command(
         name       = "run",
         callback   = None,
-        usage      = "run <script|commands>",
+        usage      = "run <commands|function>",
         short_desc = "Run a Python script or command sequence.",
         long_desc  = ("Script functions are Python functions provided as /path/to/file.py::func. "
                       "See `help attach' for more information on such functions."
@@ -288,18 +312,20 @@ COMMANDS: Final = [
                       "out each command in <file> into this command prompt."),
         subcommands = [
             Command(
-                name       = "script",
-                callback   = CommandCallbacks.callback_run_script,
-                usage      = "run script <func>",
-                short_desc = "Run a Python function.",
-                arg_types  = [CommandTypes.function]
-            ),
-            Command(
                 name       = "commands",
+                aliases    = ["cmd", "c"],
                 callback   = CommandCallbacks.callback_run_commands,
                 usage      = "run commands <file>",
                 short_desc = "Run a sequence of CLI commands from a file.",
                 arg_types  = [CommandTypes.string]
+            ),
+            Command(
+                name       = "function",
+                aliases    = ["func", "f"],
+                callback   = CommandCallbacks.callback_run_function,
+                usage      = "run function <func>",
+                short_desc = "Run a Python function.",
+                arg_types  = [CommandTypes.function]
             )
         ]
     ),
