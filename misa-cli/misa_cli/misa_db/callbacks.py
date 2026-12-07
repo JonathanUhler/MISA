@@ -13,6 +13,7 @@ Author: Jonathan Uhler
 
 
 from dataclasses import fields
+import os
 import re
 from typing import Final, TYPE_CHECKING
 from misa_cli.tools import Tool, run_tool
@@ -234,20 +235,35 @@ class CommandCallbacks:
     @staticmethod
     def callback_run_function(shell: "Shell", args: list) -> None:
         try:
-            args[0](shell.state)  # TODO: shell.state might be mutated
+            args[0](shell.state)
         except Exception as e:
             shell.stdout.write(
-                f"Function '{PyFunction.name(args[0])}' failed ({type(e).__name__}: {e})"
+                f"Function '{PyFunction.name(args[0])}' failed ({type(e).__name__}: {e})\n"
             )
 
 
     @staticmethod
-    def callback_run_commands(shell: "Shell", args: list) -> None:
-        pass  # TODO
+    def callback_run_commands(shell: "Shell", args: list) -> bool | None:
+        path: str = os.path.abspath(args[0])
+        try:
+            with open(path, "r", encoding = "utf-8") as f:
+                lines: list = f.read().splitlines()
+        except OSError as e:
+            shell.stdout.write(f"{args[0]}: {e.strerror}\n")
+            return None
+
+        for number, raw in enumerate(lines, start = 1):
+            line: str = raw.strip()
+            if (len(line) == 0):
+                continue
+            shell.stdout.write(f"> {line}\n")
+            if (shell.onecmd(line)):
+                return True
+        return None
 
 
     @staticmethod
-    def callback_quit(shell: "Shell", _: list) -> None:
+    def callback_quit(shell: "Shell", _: list) -> bool:
         shell.save_history()
         shell.stdout.write("Goodbye.\n")
         return True
