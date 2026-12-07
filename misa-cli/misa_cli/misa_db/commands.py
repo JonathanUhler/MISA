@@ -174,11 +174,9 @@ COMMANDS: Final = [
         name          = "examine",
         aliases       = ["exam", "x"],
         callback      = CommandCallbacks.callback_examine,
-        usage         = "examine <addr|sym> [count]",
+        usage         = "examine <start,[stop|+count]>",
         short_desc    = "Dump memory as hex bytes.",
-        arg_types     = [CommandTypes.symbol, CommandTypes.count],
-        last_optional = True,
-        last_default  = 16
+        arg_types     = [CommandTypes.address_range]
     ),
     Command(
         name       = "info",

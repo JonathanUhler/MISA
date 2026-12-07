@@ -189,20 +189,19 @@ class CommandCallbacks:
     @staticmethod
     def callback_examine(shell: "Shell", args: list) -> None:
         PER_LINE: Final = 8
-        address, count = args[0], args[1]
+        start, stop = args[0]
         address_space: int = len(shell.state.memory)
 
-        if (not 0 <= address < address_space):
-            shell.stdout.write(f"{address:#x} is outside the address space "
+        if (not 0 <= start < address_space or not 0 <= stop < address_space):
+            shell.stdout.write(f"{start:#x} - {stop:#x} is outside the address space "
                                f"({0:#x} to {address_space - 1:#x})\n")
             return
 
-        for start in range(address, min(address + count, address_space), PER_LINE):
-            chunk: list = shell.state.memory[start : min(start + PER_LINE,
-                                                         address + count,
-                                                         address_space)]
+        for i in range(start, stop, PER_LINE):
+            chunk: list = shell.state.memory[i : min(i + PER_LINE, stop, address_space)]
             hex_part: str = " ".join(f"{b:02x}" for b in chunk)
-            shell.stdout.write(f"  {start:#06x}:  {hex_part}\n")
+            ascii_part: str = "".join(chr(b) if 32 <= b <= 126 else "." for b in chunk)
+            shell.stdout.write(f"  {i:#06x}:  {hex_part:<23}  {ascii_part}\n")
 
 
     @staticmethod
