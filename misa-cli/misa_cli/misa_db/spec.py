@@ -11,13 +11,10 @@ Author: Jonathan Uhler
 import os
 import subprocess
 from subprocess import Popen
-from typing import ClassVar, Iterator, TYPE_CHECKING
+from typing import ClassVar, Iterator
 from misa_cli.tools import Tool, run_tool, tool_error
 from misa_cli.misa_db.attachment import AttachmentError
 from misa_cli.misa_db.state import State
-
-if (TYPE_CHECKING):
-    from misa_cli.misa_db.shell import Shell
 
 
 class Spec:

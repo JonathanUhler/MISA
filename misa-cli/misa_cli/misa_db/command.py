@@ -13,12 +13,9 @@ Author: Jonathan Uhler
 
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, TYPE_CHECKING
+from typing import Any, Callable
 from misa_cli.helpers import SmartHelpFormatter
 from misa_cli.misa_db.pyfunc import PyFunction
-
-if (TYPE_CHECKING):
-    from misa_cli.misa_db.shell import Shell
 
 
 @dataclass

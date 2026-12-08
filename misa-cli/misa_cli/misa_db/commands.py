@@ -179,6 +179,17 @@ COMMANDS: Final = [
         arg_types     = [CommandTypes.address_range]
     ),
     Command(
+        name       = "get",
+        callback   = CommandCallbacks.callback_get,
+        usage      = "get <name>",
+        short_desc = "Get the value of part of the processor's state.",
+        long_desc  = ("State <name> parameters are those used by the misa-spec state file grammar. "
+                      "Nested fields may be accessed with dot notation (e.g. `registers.rx'), and "
+                      "array-like fields may be accessed with Python-style array/slice notation "
+                      "(e.g. `memory[0x0000 : 0x0002]')."),
+        arg_types  = [CommandTypes.string]
+    ),
+    Command(
         name       = "info",
         aliases    = ["i"],
         callback   = None,

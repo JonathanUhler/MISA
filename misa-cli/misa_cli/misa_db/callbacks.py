@@ -15,14 +15,11 @@ Author: Jonathan Uhler
 from dataclasses import fields
 import os
 import re
-from typing import Final, TYPE_CHECKING
+from typing import Final
 from misa_cli.tools import Tool, run_tool
 from misa_cli.misa_db.attachment import Attachment, AttachmentTrigger
 from misa_cli.misa_db.pyfunc import PyFunction
 from misa_cli.misa_db.spec import Spec
-
-if (TYPE_CHECKING):
-    from misa_cli.misa_db.shell import Shell
 
 
 class CommandCallbacks:
@@ -206,8 +203,24 @@ class CommandCallbacks:
 
 
     @staticmethod
+    def callback_get(shell: "Shell", args: list) -> None:
+        try:
+            exec(f"shell.stdout.write(f'{{shell.state.{args[0]}}}\\n')")
+        except Exception as e:
+            shell.stdout.write(
+                f"Cannot get `{args[0]}` ({type(e).__name__}: {e})\n"
+            )
+
+
+    @staticmethod
     def callback_set(shell: "Shell", args: list) -> None:
-        pass  # TODO
+        assignment: str = f"{args[0]} = '{args[1]}'"
+        try:
+            exec(f"shell.state.{assignment}")
+        except Exception as e:
+            shell.stdout.write(
+                f"Assignment `{assignment}` failed ({type(e).__name__}: {e})\n"
+            )
 
 
     @staticmethod
