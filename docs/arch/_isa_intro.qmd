@@ -1,0 +1,33 @@
+# Instruction Set Architecture
+
+This chapter describes the MISA instruction set architecture, including the base instruction set,
+optional assembler extensions, special registers and hardware data structures, and other
+implementation-agnostic features.
+
+The MISA architecture is an 8-bit architecture with up to a 16-bit address bus to interface with
+externally connected memory. Instructions are fixed-width 16-bit doublewords in little-endian byte
+order.
+
+The information presented in this chapter is referred to as the MISA core architecture. The last
+section of this chapter enumerates several optional extensions to the core architecture, although an
+implementation is considered conforming if it implements at least the core architecture.
+
+## Conformance Language
+
+For an implementation of the MISA architecture to be considered "conforming" to this chapter, there
+are several requirements it needs to respect, although some liberty is given to the implementation.
+
+The following words used in this chapter have specific meanings when describing whether and how a
+conforming implementation implements a part of the architecture:
+
+- "MUST": A conforming implementation is required to include or omit the specified feature/behavior.
+  If the implementation does not respect the requirement, it is not considered conforming to this
+  specification.
+- "SHOULD": A conforming implementation can choose whether or not to include the specified feature,
+  but this specification recommends its inclusion. Implementations that do not include the feature
+  are still considered conforming, but some aspect of the implementation may suffer.
+- "MAY": A conforming implementation can choose whether or not to include the specified feature.
+  Both an implementation that does, and an implementation that does not include the feature will be
+  considered conforming. This specification makes no recommendation on the inclusion of the feature.
+  
+This normative terminology will appear in ALL CAPS throughout this chapter.

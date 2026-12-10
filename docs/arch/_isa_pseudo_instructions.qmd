@@ -1,0 +1,301 @@
+## Pseudo Instructions
+
+Because of the limitations of the core instruction set, implementations SHOULD additionally provide
+the following set of assembler macros whose functionality can be represented by one or more of the
+base instructions.
+
+The semantic meaning of pseudo instructions is given in terms of a sequence of base instructions to
+be executed in order. Implementations providing pseudo instructions MAY use a different definition,
+but the semantic behavior MUST match.
+
+Several pseudo instructions operate on 16-bit values held in register pairs. For these, the register
+pair named as the destination MUST either be identical to, or fully disjoint from, each register
+pair named as a source. Because the expansion of such a macro writes one half of the destination
+before reading the other half of a source, a partial overlap would make the result depend on the
+order of the expansion rather than on the 16-bit operation being described. Note that this
+restriction cannot be violated when the operands are written using the wide register names, whose
+pairs are always identical or disjoint.
+
+### `ADD2`
+Usage: `ADD2 RD1 RD2 RS1 RS2 RS3 RS4`
+
+Description: Add the 16-bit values `{RS1, RS2}` and `{RS3, RS4}` and store the result in `{RD1,
+RD2}`.
+
+Meaning:
+```
+ADD RD2 RS2 RS4
+ADC RD1 RS1 RS3
+```
+
+### `AND2`
+Usage: `AND2 RD1 RD2 RS1 RS2 RS3 RS4`
+
+Description: Compute the bitwise AND of the contents of `{RS1, RS2}` and `{RS3, RS4}` and store the
+result in `{RD1, RD2}`
+
+Meaning:
+```
+AND RD2 RS2 RS4
+AND RD1 RS1 RS3
+```
+
+### `CALL`
+Usage: `CALL IMM`
+
+Description: Jump to the subroutine at the address `IMM` and link with the `RADDR` special register.
+
+Meaning:
+```
+SET RSCRATCH0 (IMM >> 0x08)
+SET RSCRATCH1 (IMM & 0xFF)
+JAL ALWAYS RSCRATCH0 RSCRATCH1
+```
+
+### `CLR`
+Usage: `CLR`
+
+Description: Set the `FLAGS` special register to zero, effectively lowering all flags.
+
+Meaning:
+```
+WSR FLAGS R0 R0
+```
+
+### `CMP`
+Usage: `CMP RS1 RS2`
+
+Description: Perform an arithmetic operation which will set the `FLAGS` register such that the
+boolean operation `?` can be performed on `RS1 ? RS2`. Only four of the eight ordered inequalities
+have a comparison flag, so the inequalities which do not MUST be obtained by reversing the operand
+order of this instruction, as described in the Flag Comparisons section.
+
+Meaning:
+```
+SUB R0 RS1 RS2
+```
+
+### `DEC`
+Usage: `DEC RS`
+
+Description: Decrement the value in `RS` by 1.
+
+Meaning:
+```
+ADD R0 R0 R0
+SBB RS RS R0
+```
+
+### `GOTO`
+Usage: `GOTO IMM`
+
+Description: Unconditionally jump to the address `IMM`.
+
+Meaning:
+```
+SET RSCRATCH0 (IMM >> 0x08)
+SET RSCRATCH1 (IMM & 0xFF)
+JMP ALWAYS RSCRATCH0 RSCRATCH1
+```
+
+### `INC`
+Usage: `INC RS`
+
+Description: Increment the value in `RS` by 1.
+
+Meaning:
+```
+SUB R0 R0 R0
+ADC RS RS R0
+```
+
+### `JALI`
+Usage: `JALI CMP IMM`
+
+Description: If the comparison type `CMP` is true as determined by the current ALU flags, set
+`RADDR` to the address of the next instruction and set `PC` to the address `IMM`.
+
+Meaning:
+```
+SET RSCRATCH0 (IMM >> 0x08)
+SET RSCRATCH1 (IMM & 0xFF)
+JAL CMP RSCRATCH0 RSCRATCH1
+```
+
+### `JMPI`
+Usage: `JMPI CMP IMM`
+
+Description: If the comparison type `CMP` is true as determined by the current ALU flags, set `PC`
+to the address `IMM`.
+
+Meaning:
+```
+SET RSCRATCH0 (IMM >> 0x08)
+SET RSCRATCH1 (IMM & 0xFF)
+JMP CMP RSCRATCH0 RSCRATCH1
+```
+
+### `MOV`
+Usage: `MOV RD RS1`
+
+Description: Copy the contents of `RS1` into `RD`.
+
+Meaning:
+```
+OR RD RS1 R0
+```
+
+### `MOV2`
+Usage: `MOV2 RD1 RD2 RS1 RS2`
+
+Description: Copy the contents of the 16-bit value `{RS1, RS2}` into `{RD1, RD2}`.
+
+Meaning:
+```
+MOV RD2 RS2
+MOV RD1 RS1
+```
+
+### `NOP`
+Usage: `NOP`
+
+Description: Do nothing.
+
+Meaning:
+```
+SET R0 0x00
+```
+
+### `OR2`
+Usage: `OR2 RD1 RD2 RS1 RS2 RS3 RS4`
+
+Description: Compute the bitwise OR of the contents of `{RS1, RS2}` and `{RS3, RS4}` and store the
+result in `{RD1, RD2}`.
+
+Meaning:
+```
+OR RD2 RS2 RS4
+OR RD1 RS1 RS3
+```
+
+### `POP`
+Usage: `POP RD`
+
+Description: Increment `SADDR` by 1 byte and then load the byte at the new stack address into `RD`.
+
+Meaning:
+```
+LD RD RSCRATCH1 +1
+```
+
+### `POP2`
+Usage: `POP2 RD1 RD2`
+
+Description: Pop a 16-bit value off the stack and into `{RD1, RD2}`.
+
+Meaning:
+```
+POP RD1
+POP RD2
+```
+
+### `POPS`
+Usage: `POPS CSR`
+
+Description: Pop a 16-bit value off the stack into the special register value `CSR`.
+
+Meaning:
+```
+POP2 RSCRATCH
+WSR CSR RSCRATCH
+```
+
+### `PUSH`
+Usage: `PUSH RS`
+
+Description: Write `RS` onto the stack at `SADDR`, and then decrement `SADDR` by 1 byte.
+
+Meaning:
+```
+ST RS RSCRATCH1 -1
+```
+
+### `PUSH2`
+Usage: `PUSH2 RS1 RS2`
+
+Description: Push a 16-bit value onto the stack from `{RS1, RS2}`.
+
+Meaning:
+```
+PUSH RS2
+PUSH RS1
+```
+
+### `PUSHS`
+Usage: `PUSHS CSR`
+
+Description: Push the 16-bit special register value in `CSR` onto the stack.
+
+Meaning:
+```
+RSR CSR RSCRATCH
+PUSH2 RSCRATCH
+```
+
+### `RET`
+Usage: `RET`
+
+Description: Return to the address in `RADDR`.
+
+Meaning:
+```
+JMP ALWAYS RADDR
+```
+
+### `RRC2`
+Usage: `RRC2 RD1 RD2 RS1 RS2`
+
+Description: Shift the 17-bit integer formed by `{C, RS1, RS2}` right by one bit. Store the shifted
+result in `{RD1, RD2}` and the LSB of `RS2` into `C`.
+
+Meaning:
+```
+RRC RD1 RS1
+RRC RD2 RS2
+```
+
+### `SET2`
+Usage: `SET2 RS1 RS2 IMM`
+
+Description: Set both the `RS1` and `RS2` registers from the high and low halves of a 16-bit
+immediate value.
+
+Meaning:
+```
+SET RS1 (IMM >> 0x8)
+SET RS2 (IMM & 0xFF)
+```
+
+### `SUB2`
+Usage: `SUB2 RD1 RD2 RS1 RS2 RS3 RS4`
+
+Description: Subtract the 16-bit value `{RS3, RS4}` from `{RS1, RS2}` and store the result in `{RD1,
+RD2}`.
+
+Meaning:
+```
+SUB RD2 RS2 RS4
+SBB RD1 RS1 RS3
+```
+
+### `XOR2`
+Usage: `XOR2 RD1 RD2 RS1 RS2 RS3 RS4`
+
+Description: Compute the bitwise XOR of the contents of `{RS1, RS2}` and `{RS3, RS4}` and store the
+result in `{RD1, RD2}`
+
+Meaning:
+```
+XOR RD2 RS2 RS4
+XOR RD1 RS1 RS3
+```

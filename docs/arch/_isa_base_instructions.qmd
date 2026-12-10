@@ -1,0 +1,609 @@
+## Base Instructions
+
+Sixteen base instructions (with distinct opcodes and behavior) MUST be supported by the MISA
+architecture. This is a hard limit, and the 8-bit MISA architecture does not allow for more than 4
+bits of opcode in each instruction word. This subsection defines all the base instructions and their
+behavior on the microprocessor's state.
+
+Instruction behavior is given under the "Meaning" label, which is a formalism for how the
+instruction should affect the behavior of the processor. The following syntax is used when
+describing instruction behavior:
+
+- `Register`: The general-purpose register file, indexed by the register number from 0-15
+- `Special`: The special register file, indexed by the special register number from 0-15
+- `Memory`: The mapped memory, indexed by an address from 0-64K
+- `Check`: The truth value from the current state of `FLAGS`, indexed by a comparison operand
+- `PC`: The program counter
+- `Halt`: Stop processor execution
+- `Update`: Update a value using a definition/ruleset provided elsewhere in this chapter
+- `SignExtN`: Copy the MSB of a narrow field to all bits added when converting to an `N`-bit field
+- `If`: Perform the encapsulated operations only if a condition is true
+- `Temporary`: A name bound by a statement whose left side is not a state location. A temporary
+  holds the value of its expression at the point it is bound, which allows a later statement to
+  observe a value from before a write to the same location
+
+The statements in a "Meaning" block are performed in the order written. Each statement observes the
+processor state left by the preceding statements, and where two statements write the same location,
+the later statement takes effect. The "Meaning" label describes the behavior of an instruction which
+executes successfully. An instruction which can raise a fault specific to itself additionally has a
+"Faults" label enumerating those faults and the conditions under which they occur. The faults that
+apply to every instruction are described in the Faults section and are not repeated per instruction.
+
+Some instruction encodings contain a reserved field. Every bit of a reserved field MUST be zero. An
+instruction whose encoding has a non-zero reserved field fails to decode, and MUST raise a fault
+with the `CAUSE` Reason "Instruction usage" and the `CAUSE` Type "Illegal instruction".
+
+### `HALT`
+Usage: `HALT RS`
+
+Description: Halt the processor and emit the contents of `RS` for debug.
+
+Encoding:
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("0000")],
+        {"name": "RS", "bits": 4},
+        {"name": "Reserved", "bits": 8}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+Special[CAUSE] = Register[RS] << 8 | 0x01;
+Halt;
+```
+
+Faults:
+
+- "Privileged instruction" if `HALT` is executed in User Mode under the Privilege Extension.
+
+### `ADD`
+Usage: `ADD RD RS1 RS2`
+
+Description: Add the content of `RS1` and `RS2` and store the result in `RD`.
+
+Encoding:
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("0001")],
+        {"name": "RD", "bits": 4},
+        {"name": "RS1", "bits": 4},
+        {"name": "RS2", "bits": 4}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+Register[RD] = Register[RS1] + Register[RS2];
+Update Special[FLAGS];
+```
+
+### `ADC`
+Usage: `ADC RD RS1 RS2`
+
+Description: Add the contents of `RS1`, `RS2`, and the `C` field of the `FLAGS` register and store
+the result in `RD`.
+
+Encoding:
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("0010")],
+        {"name": "RD", "bits": 4},
+        {"name": "RS1", "bits": 4},
+        {"name": "RS2", "bits": 4}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+Register[RD] = Register[RS1] + Register[RS2] + Special[FLAGS.C];
+Update Special[FLAGS];
+```
+
+### `SUB`
+Usage: `SUB RD RS1 RS2`
+
+Description: Subtract the contents of `RS2` from `RS1` and store the result in `RD`.
+
+Encoding:
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("0011")],
+        {"name": "RD", "bits": 4},
+        {"name": "RS1", "bits": 4},
+        {"name": "RS2", "bits": 4}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+Register[RD] = Register[RS1] - Register[RS2];
+Update Special[FLAGS];
+```
+
+### `SBB`
+Usage: `SBB RD RS1 RS2`
+
+Description: Add the contents of `RS1`, the bitwise complement of `RS2`, and the `C` field of the
+`FLAGS` register, and store the result in `RD`. Because `C` is the adder carry out, this equals
+`RS1 - RS2 - (1 - C)`, so chaining `SUB` then `SBB` subtracts a multi-byte value with the borrow
+carried through `C`.
+
+Encoding:
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("0100")],
+        {"name": "RD", "bits": 4},
+        {"name": "RS1", "bits": 4},
+        {"name": "RS2", "bits": 4}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+Register[RD] = Register[RS1] + ~Register[RS2] + Special[FLAGS.C];
+Update Special[FLAGS];
+```
+
+### `AND`
+Usage: `AND RD RS1 RS2`
+
+Description: Compute the bitwise AND of the contents of `RS1` and `RS2` and store the result in
+`RD`.
+
+Encoding:
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("0101")],
+        {"name": "RD", "bits": 4},
+        {"name": "RS1", "bits": 4},
+        {"name": "RS2", "bits": 4}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+Register[RD] = Register[RS1] & Register[RS2];
+Update Special[FLAGS];
+```
+
+### `OR`
+Usage: `OR RD RS1 RS2`
+
+Description: Compute the bitwise OR of the contents of `RS1` and `RS2` and store the result in `RD`.
+
+Encoding:
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("0110")],
+        {"name": "RD", "bits": 4},
+        {"name": "RS1", "bits": 4},
+        {"name": "RS2", "bits": 4}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+Register[RD] = Register[RS1] | Register[RS2];
+Update Special[FLAGS];
+```
+
+### `XOR`
+Usage: `XOR RD RS1 RS2`
+
+Description: Compute the bitwise exclusive OR of the contents of `RS1` and `RS2` and store the
+result in `RD`.
+
+Encoding:
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("0111")],
+        {"name": "RD", "bits": 4},
+        {"name": "RS1", "bits": 4},
+        {"name": "RS2", "bits": 4}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+Register[RD] = Register[RS1] ^ Register[RS2];
+Update Special[FLAGS];
+```
+
+### `RRC`
+Usage: `RRC RD RS`
+
+Description: Shift the 9-bit integer formed by `{C, RS}` right by one bit. Store the shifted result
+in `RD` and the LSB of `RS` into `C`. The ALU flags are updated from the 8-bit result. `Z` is set
+when the result is zero, `N` takes the most significant bit of the result, and `V` is cleared. `C`
+receives the shifted-out LSB of `RS` as described above.
+
+Encoding:
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("1000")],
+        {"name": "RD", "bits": 4},
+        {"name": "RS", "bits": 4},
+        {"name": "Reserved", "bits": 4}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+Source = Register[RS];
+Register[RD] = (Special[FLAGS.C] << 0x07) | (Source >> 0x01);
+Update Special[FLAGS];
+Special[FLAGS.C] = Source & 0x01;
+```
+
+### `SET`
+Usage: `SET RD IMM`
+
+Description: Store the provided 8-bit immediate value into `RD`.
+
+Encoding:
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("1001")],
+        {"name": "RD", "bits": 4},
+        {"name": "IMM", "bits": 8}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+Register[RD] = IMM;
+```
+
+### `LD`
+Usage: `LD RD RSB IMM`
+
+Description: Load the 8-bit word at the address formed by `{RSB, RSB + 1} + IMM` into `RD`. The base
+address is stored in two adjacent general purpose registers; the instruction names the high register
+`RSB`, and the low byte is taken from register `RSB + 1`.
+
+The encoding `0xF` for the base register `RSB` is reserved for stack operations and has a separate
+behavior.
+
+The immediate operand is a 4-bit two's complement integer ranging from `-8` to `7`. It specifies a
+byte offset to add to the base address in the general purpose register pair.
+
+Encoding:
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("1010")],
+        {"name": "RD", "bits": 4},
+        {"name": "RSB", "bits": 4},
+        {"name": "IMM", "bits": 4}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+If (RSB != 0xF) {
+  Register[RD] = Memory[((Register[RSB] << 0x08) | Register[RSB + 1]) + SignExt16 IMM];
+}
+If (RSB == 0xF) {
+  Special[SADDR] = Special[SADDR] + SignExt16 IMM;
+  Register[RD] = Memory[Special[SADDR]];
+}
+```
+
+Faults:
+
+- "Address overflow" if the effective address computation leaves the 16-bit address range. For the
+  stack variant, the same applies if the updated value of `SADDR` (which is the address the load
+  reads) leaves the implemented width of `SADDR`.
+- "Privileged access" if the MPU configuration does not grant read permissions to the effective
+  address, and the load is performed in User Mode under the Privilege Extension.
+- "Unmapped address" if the effective address is outside the memory the implementation provides.
+- "Invalid access" if the effective address is in memory that the implementation does not allow
+  reads from.
+
+### `ST`
+Usage: `ST RD RSB IMM`
+
+Description: Store the 8-bit word in `RD` to the address formed by `{RSB, RSB + 1} + IMM`. The base
+address is stored in two adjacent general purpose registers; the instruction names the high register
+`RSB`, and the low byte is taken from register `RSB + 1`.
+
+The encoding `0xF` for the base register `RSB` is reserved for stack operations and has a separate
+behavior.
+
+The immediate operand is a 4-bit two's complement integer ranging from `-8` to `7`. It specifies a
+byte offset to add to the base address in the general purpose register pair.
+
+Encoding:
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("1011")],
+        {"name": "RD", "bits": 4},
+        {"name": "RSB", "bits": 4},
+        {"name": "IMM", "bits": 4}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+If (RSB != 0xF) {
+  Memory[((Register[RSB] << 0x08) | Register[RSB + 1]) + SignExt16 IMM] = Register[RD];
+}
+If (RSB == 0xF) {
+  Memory[Special[SADDR]] = Register[RD];
+  Special[SADDR] = Special[SADDR] + SignExt16 IMM;
+}
+```
+
+Faults:
+
+- "Address overflow" if the effective address computation leaves the 16-bit address range, or, for
+  the stack variant, if the updated value of `SADDR` leaves the implemented width of `SADDR`.
+- "Privileged access" if the MPU configuration does not grant write permissions to the address the
+  store would write, and the store is performed in User Mode under the Privilege Extension.
+- "Unmapped address" if the address the store would write is outside the memory the implementation
+  provides.
+- "Vector write" if the address the store would write is in the reset vector table at `0xFFF0 -
+  0xFFFF`.
+- "Invalid access" if the address the store would write is in memory that the implementation does
+  not allow writes to.
+
+For every fault above other than "Address overflow", the address the store would write is the
+current value of `SADDR` for the stack variant, rather than the updated value, as described in the
+Required Memory Regions subsection.
+
+### `RSR`
+Usage: `RSR CSR RS1 RS2`
+
+Description: Read the 16-bit control and status register `CSR` into the two 8-bit general purpose
+registers `{RS1, RS2}`
+
+Encoding:
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("1100")],
+        {"name": "RS1", "bits": 4},
+        {"name": "RS2", "bits": 4},
+        {"name": "CSR", "bits": 4}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+Register[RS1] = Special[CSR] >> 0x08;
+Register[RS2] = Special[CSR] & 0xFF;
+```
+
+Faults:
+
+- "Privileged instruction" if `RSR` is executed in User Mode under the Privilege Extension on any
+  special register other than `SADDR`, `RADDR`, `FLAGS`, and `PRIVS`.
+
+### `WSR`
+Usage: `WSR CSR RS1 RS2`
+
+Description: Write the contents formed by `{RS1, RS2}` into the 16-bit control and status register
+`CSR`.
+
+Encoding:
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("1101")],
+        {"name": "RS1", "bits": 4},
+        {"name": "RS2", "bits": 4},
+        {"name": "CSR", "bits": 4}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+Special[CSR] = (Register[RS1] << 0x08) | Register[RS2];
+```
+
+Faults:
+
+- "Privileged instruction" if `WSR` is executed in User Mode under the Privilege Extension on any
+  special register other than `SADDR`, `RADDR`, and `FLAGS`. Note that `PRIVS` is readable but not
+  writable from User Mode.
+
+### `JAL`
+Usage: `JAL CMP RS1 RS2`
+
+Description: If the comparison type `CMP` is true as determined by the current ALU flags, set
+`RADDR` to the address of the next instruction and set `PC` to the address formed by `{RS1, RS2}`.
+Note that `JAL` does not support using special registers as a branch target like `JMP` does.
+
+Encoding:
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("1110")],
+        {"name": "RS1", "bits": 4},
+        {"name": "RS2", "bits": 4},
+        {"name": "CMP", "bits": 3},
+        {"name": "Reserved", "bits": 1}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+If (Check[CMP]) {
+  Special[RADDR] = PC + 0x02;
+  PC = (Register[RS1] << 0x08) | Register[RS2];
+}
+```
+
+Faults:
+
+- "Address overflow" if the comparison evaluates true and the computed value of `RADDR` leaves the
+  16-bit address range. A `JAL` whose comparison evaluates false computes no link address and
+  therefore cannot raise this fault.
+
+### `JMP`
+`JMP` has two variants depending on the branch target. The most significant bit of the instruction
+encoding identifies the target source.
+
+#### General Purpose Register Target
+Usage: `JMP CMP RS1 RS2`
+
+Description: If the comparison type `CMP` is true as determined by the current ALU flags, set `PC`
+to the address formed by `{RS1, RS2}`.
+
+Encoding (when the branch target is stored in two general-purpose registers):
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("1111")],
+        {"name": "RS1", "bits": 4},
+        {"name": "RS2", "bits": 4},
+        {"name": "CMP", "bits": 3},
+        {"name": "0", "bits": 1},
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+If (Check[CMP]) {
+  PC = (Register[RS1] << 0x08) | Register[RS2];
+}
+```
+
+#### Special Register Target
+Usage: `JMP CMP CSR`
+
+Description: If the comparison type `CMP` is true as determined by the current ALU flags, set `PC`
+to the address in `CSR`. Jumping to the 16-bit value in a special register is intended to be used
+for quickly returning to addresses like `RADDR`, `RETSC`, and `RETIR`.
+
+Encoding (when the branch target is stored in one special register):
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("1111")],
+        {"name": "CSR", "bits": 4},
+        {"name": "Reserved", "bits": 4},
+        {"name": "CMP", "bits": 3},
+        {"name": "1", "bits": 1},
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+If (Check[CMP]) {
+  PC = Special[CSR];
+}
+```
+
+Faults:
+
+- "Privileged instruction" if `JMP` is executed in User Mode under the Privilege Extension on any
+  special register other than `SADDR`, `RADDR`, `FLAGS`, and `PRIVS`. These are the same special
+  registers that `RSR` can read from User Mode. User Mode has no legitimate use for a jump to
+  `RETSC` or `RETIR`, because the system call handler and the interrupt handler are both entered in
+  Machine Mode. This fault takes precedence over the two control event faults below, so a `JMP` to
+  `RETSC` or `RETIR` from User Mode raises "Privileged instruction" rather than either of them.
+- "Conditional context return" if `CSR` is `RETSC` or `RETIR` and `CMP` is not `ALWAYS`. This fault
+  is a property of the instruction encoding, and MUST occur whether or not the comparison evaluates
+  true. For the same reason it takes precedence over "Improper return context", which describes the
+  context the processor is in rather than the instruction.
+- "Improper return context" if `CSR` is `RETSC` and the processor is either outside of a system call
+  context or inside of an interrupt context, or if `CSR` is `RETIR` and the processor is outside of
+  an interrupt context.

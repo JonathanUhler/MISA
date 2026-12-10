@@ -1,0 +1,12 @@
+## Exceptions and Interrupts
+
+The core ISA defined in this chapter does not support traditional exceptions or interrupts. The
+`CAUSE` special register is intended for use as a diagnostic tool in the core architecture, and
+`HALT` is the only instruction that MUST update it.
+
+A basic synchronous exception system is supported under the System Call Extension which, when
+combined with the Privilege Extension, MAY be used to invoke privileged routines from the
+unprivileged user mode.
+
+The Interrupt Extension provides support for basic asynchronous interrupts, which MAY be used to let
+the processor more easily keep time and interact with peripherals.

@@ -1,0 +1,40 @@
+## General Purpose Registers
+
+The general-purpose register file MUST contain sixteen, 8-bit registers for general computation and
+data storage, defined by the following ABI:
+
+| ABI Name | ABI Purpose | Wide ABI Name | Encoding |
+|-------------|---------------------------|---------------|----------|
+| `R0` | Hard-wired zero | N/A | 0000 |
+| `RA` | Argument/temporary | `RAB` | 0001 |
+| `RB` | Argument/temporary | | 0010 |
+| `RC` | Argument/temporary | `RCD` | 0011 |
+| `RD` | Argument/temporary | | 0100 |
+| `RE` | Argument/temporary | `REF` | 0101 |
+| `RF` | Argument/temporary | | 0110 |
+| `RU` | Saved | `RUV` | 0111 |
+| `RV` | Saved | | 1000 |
+| `RW` | Saved | `RWX` | 1001 |
+| `RX` | Saved | | 1010 |
+| `RY` | Saved | `RYZ` | 1011 |
+| `RZ` | Saved | | 1100 |
+| `RT` | Argument/return/temporary | N/A | 1101 |
+| `RSCRATCH0` | Assembler scratch | `RSCRATCH` | 1110 |
+| `RSCRATCH1` | Assembler scratch | | 1111 |
+
+The `R0` register MUST be hard-wired to ignore writes and always return the value `0b00000000` on
+reads. Wide registers are formed by two general-purpose registers, which MUST be equivalent to using
+the two 8-bit register names in order. For instance, `RAB` MUST be semantically equivalent to `RA,
+RB` in that order. General purpose registers are taken as the operands to most instructions which
+operate on registers.
+
+Argument and return registers SHOULD be `RA` - `RF` and `RT`. The `RT` register SHOULD be used as
+the first return register, if the value being returned logically fits in a single (not wide)
+register.  Otherwise, the register pair `RAB` SHOULD be preferred as the first return
+register. Argument registers SHOULD also be usable as temporary registers (caller-saved). `RU`
+through `RZ` SHOULD be saved registers (callee-saved).
+
+The `RSCRATCH` wide register SHOULD be reserved as a "scratch" 16-bit register for the
+assembler. Certain pseudo-instructions and other macros MAY use this register when a temporary value
+is needed (like loading an address to jump to). As such, the value of `RSCRATCH` SHOULD not be
+assumed to persist over time.

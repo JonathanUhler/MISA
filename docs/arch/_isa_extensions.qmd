@@ -1,0 +1,467 @@
+## Architecture Extensions
+
+The content in this chapter until this point is the MISA core architecture. This section provides a
+description of several optional extensions to that architecture which enable additional
+functionalities.
+
+### Dynamic Hardware Extension
+
+The Dynamic Hardware Extension enables writes to the `EXTNS` special register and thus dynamic
+support for the architecture extensions discussed in this section.
+
+**Note:** If the Dynamic Hardware Extension is supported, writes to the Dynamic Hardware Extension
+bit of the `EXTNS` special register MUST always be ignored. The extension cannot be used to disable
+itself at runtime.
+
+If the Dynamic Hardware Extension is not supported, writes to any bit of `EXTNS` MUST be
+ignored. The list of supported extensions is static and a property of the hardware itself. If
+supported, writes MUST take effect on the instruction following the `WSR`.
+
+Partial support of the Dynamic Hardware Extension is also allowed. That is, an implementation MAY
+only permit enabling/disabling specific, but not every extension at runtime. In that case, writes to
+the bit of any extension that cannot be toggled MUST be ignored. Software should treat the lack of
+change in the target bit as a signal that the target extension is permanently enabled/disabled.
+
+Disabling an extension does not clear the special registers it defines, or any processor state
+associated with it. Their contents MUST persist while the extension is disabled and become
+accessible again when it is re-enabled. In particular, disabling the Privilege Extension does not
+clear `PRIVS`; while the extension is disabled, the processor behaves as though in Machine Mode
+regardless of the ring bit, and re-enabling the extension makes the stored ring bit effective again.
+
+Whether the processor is in a system call context or an interrupt context is likewise unaffected by
+disabling the corresponding extension. Because an instruction which names an unavailable special
+register fails to decode, software SHOULD NOT disable the System Call Extension while in a system
+call context, or the Interrupt Extension while in an interrupt context.
+
+### System Call Extension
+
+The System Call Extension extends the `HALT` instruction in the core architecture to support basic
+synchronous exceptions that MAY be used for system calls and other similar features.
+
+#### `SYSCALL`
+The `SYSCALL` instruction replaces the `HALT` instruction in the assembler under the System Call
+Extension. Its usage is similar to `HALT`, but with a conditional "exception" bit that controls the
+terminal behavior of the processor.
+
+Usage: `SYSCALL RS`
+
+Encoding:
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("0000")],
+        {"name": "RS", "bits": 4},
+        {"name": "Reserved", "bits": 7},
+        {"name": "E", "bits": 1}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+Special[CAUSE] = Register[RS] << 8 | 0x01;
+If (E == 0b0) {
+  Halt;
+}
+If (E == 0b1) {
+  Special[RETSC] = PC + 0x02;
+  Special[PRIVS.R] = 0b0;
+  PC = (Memory[0xFFFB] << 0x08) | Memory[0xFFFA];
+}
+```
+
+Faults:
+
+- "Address overflow" if the computed value of `RETSC` leaves the 16-bit address range.
+- "Privileged instruction" if `E` is `0` and the instruction is executed in User Mode under the
+  Privilege Extension, as described for `HALT`.
+- "Improper system call" if `E` is `1` and the processor is already in a system call context or in
+  an interrupt context. This fault takes precedence over any fault raised while entering the system
+  call handler, including the address overflow above and a failure to read the system call vector,
+  because an instruction which is illegal in its context never reaches the entry.
+
+#### `HALT`
+`HALT` functionality as defined in the core architecture is supported under the System Call
+Extension by setting the `E` bit to `0`. Assemblers MUST set `E` to `0` when the `HALT` opcode is
+used, and set `E` to `1` when the `SYSCALL` opcode is used.
+
+#### Calling Conventions and Stack Frame
+When a `SYSCALL` instruction is executed, the contents of the `RS` register are used as the syscall
+code, stored in the `CAUSE` special register. The syscall handler address at `0xFFFA - 0xFFFB` is
+responsible for reading the `CAUSE` register, understanding that a syscall was executed, and using
+the extended status value to branch to different handler code for each type of call.
+
+General purpose registers follow the same caller-callee conventions as standard subroutine/function
+calls in the MISA ABI. This includes which registers are used as arguments to the system call, and
+which registers are used as return values from the system call. All special registers MUST be saved
+and restored by the system call routine.
+
+#### Nested System Calls
+The `SYSCALL` instruction cannot be executed within a system call context. The processor is
+canonically in a system call context under the following formal definition:
+
+- The processor enters a system call context when the `SYSCALL` instruction is executed with the
+  exception bit set
+- The processor leaves the system call context when a `JMP ALWAYS RETSC` instruction is executed
+- Every instruction executed between entering and leaving the system call context exists within the
+  system call context
+  
+If a secondary `SYSCALL` is performed in a system call context, a fault MUST occur with the `CAUSE`
+Reason "Control event" and the `CAUSE` Type "Improper system call".
+
+#### Returning From System Calls
+To return from system calls, the `RETSC` special register is defined, which stores the return
+address when a `SYSCALL` instruction is executed.
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        {"name": "RETSC", "bits": 16},
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+The following pseudo-instruction is defined to return to this address easily:
+
+Usage: `RETS`
+
+Description: Return from a system call to the address in `RETSC`.
+
+Meaning:
+```
+JMP ALWAYS RETSC
+```
+
+### Interrupt Extension
+
+The Interrupt Extension adds support for basic asynchronous, non-deterministic exceptions. While the
+synchronous exceptions in the System Call Extension come from code being executed by the processor,
+interrupts are triggered externally to allow the processor to keep time, communicate with
+peripherals, and more.
+
+#### Triggering Interrupts
+MISA processors supporting the interrupt extension MUST designate one pin as the interrupt pin. The
+interrupt pin MAY be active-high or active-low. The interrupt pin is set to its active state to
+trigger an interrupt -- the rising or falling edge of the pin MUST cause the processor to finish
+executing the current instruction and then set the program counter to the interrupt handler address
+at `0xFFF8 - 0xFFF9`.
+
+A pending interrupt is taken at an instruction boundary, before the next instruction is fetched or
+executed. The `RETIR` special register is set to the address of that next instruction, so returning
+from the interrupt resumes with the instruction which the interrupt preempted. An instruction which
+would have raised a fault is not executed, and raises its fault after the interrupt returns.
+
+When this happens, interrupts MUST be automatically disabled by the processor. If the interrupt pin
+is toggled, another interrupt MUST not be detected. Taking interrupts does not affect the `CAUSE`
+register like system calls or faults.
+
+#### Interrupt Queue
+Information about which interrupt was triggered SHOULD be provided to the processor through a
+memory-mapped queue. The queue MAY be located anywhere in memory.
+
+The queue SHOULD be structured as follows:
+
+| Bytes | Purpose |
+|-------|---------------------|
+| 0 | Length |
+| 1 | Pop signal |
+| 2 | Pop acknowledgement |
+| 3 | Interrupt number |
+| 4-5 | Argument pointer |
+
+Every field except for the pop signal MUST only be read by the processor. Writing to other fields is
+undefined behavior.
+
+The length field defines the number of outstanding interrupts. The interrupt handler SHOULD respond
+to every interrupt in the queue before returning, as it is not guaranteed that the interrupt source
+will reassert the interrupt pin. If the queue is not emptied before returning, interrupts will be
+left unaddressed until the next time the pin is asserted.
+
+When responding to an interrupt, the interrupt handler should read the number and argument pointer
+fields, and then pop the entry using the pop handshake.
+
+The pop handshake uses the pop signal and pop acknowledgement fields as request and acknowledge
+signals. The pop signal is written by the processor to any non-zero value when the current interrupt
+should be popped from the queue. The pop acknowledgement is written by the external hardware to any
+non-zero value when the requested pop is completed and the queue fields are updated. Both fields are
+zero in the idle state, including after reset and when the Interrupt Extension is first enabled.
+
+The handshake proceeds in four phases. To pop an entry, the processor MUST:
+
+1. Write a non-zero value to the pop signal to request the pop.
+2. Wait until the pop acknowledgement is non-zero.
+3. Write zero to the pop signal to withdraw the request.
+4. Wait until the pop acknowledgement is zero before beginning another pop.
+
+In response, the external hardware must:
+
+1. On the pop signal becoming non-zero, remove the head entry, update the length and (if the queue
+   is not empty) the number and argument pointer fields to reflect the new head, and only then write
+   a non-zero value to the pop acknowledgement.
+2. On the pop signal returning to zero, write zero to the pop acknowledgement.
+
+While the handshake is idle (both the pop signal and pop acknowledgement are zero) and the length is
+non-zero, the number and argument pointer fields MUST hold the head entry. To preserve this, the
+external hardware MUST modify those fields only during a pop (between observing the pop signal
+non-zero and asserting the pop acknowledgement) or, when enqueuing into an empty queue, before
+incrementing the length. The processor MUST read those fields only while the handshake is idle and
+the length is non-zero.
+
+The exact use of the interrupt number and argument pointer fields are implementation-defined. The
+intent is for the interrupt handler to dispatch to a specific service routine based on the number,
+passing the argument pointer as a pointer to a particular type of structure containing information
+for the service routine. When the length of the queue is zero, the values of the interrupt number
+and argument pointer are undefined.
+
+#### Calling Conventions
+Because interrupts are not necessarily triggered by the running code in the way system calls are,
+the entire processor state MUST be considered to be callee-saved in an interrupt context. The
+interrupt handler is responsible for saving and restoring every special and general purpose register
+that it modifies.
+
+Three exceptions are the `RSCRATCH0` and `RSCRATCH1` general-purpose registers, and the `FLAGS`
+special register. These registers MUST be automatically saved by the processor when an interrupt is
+triggered and automatically restored when returning from the interrupt. On entry, `RSCRATCH` is
+therefore the only register the handler can freely use before saving anything.
+
+The saved copies of these registers are held in internal storage which is not addressable as a
+special register, and which software can neither read nor write.
+
+#### Returning From Interrupts
+To return from interrupts, the `RETIR` special register is defined, which stores the return address
+when an interrupt is triggered.
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        {"name": "RETIR", "bits": 16},
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+The following pseudo-instruction is defined to return to this address easily:
+
+Usage: `RETI`
+
+Description: Return from an interrupt to the address in `RETIR`.
+
+Meaning:
+```
+JMP ALWAYS RETIR
+```
+
+When the processor executes `JMP ALWAYS RETIR`, it MUST also perform the following actions
+atomically:
+
+1. Restore `RSCRATCH0`, `RSCRATCH1`, `FLAGS`, and `PRIVS.R` (under the Privilege Extension)
+2. Set the program counter to the address in `RETIR`
+3. Leave the interrupt context and reenable interrupts
+
+Software MUST not return from an interrupt via `RSR RETIR RSCRATCH; JMP ALWAYS RSCRATCH`, as this is
+not guaranteed to complete steps 1 and 3.
+
+#### Masking Interrupts
+Interrupt masking MUST not be controlled by software. If the Interrupt Extension is supported,
+interrupts can always be triggered. Only two conditions prevent a running processor from taking new
+interrupts:
+
+1. Disabling the Interrupt Extension through the Dynamic Hardware Extension.
+2. Being in an interrupt context.
+
+While either condition holds, interrupt pin activity MUST be discarded rather than retained. An
+assertion of the interrupt pin which cannot be taken is lost, and does not cause an interrupt to be
+taken once the masking condition no longer holds. An interrupt source which requires service
+therefore MUST reassert the interrupt pin, and SHOULD rely on the interrupt queue rather than the
+pin to track outstanding requests.
+
+A halted processor does not take interrupts. The `HALT` instruction is terminal, and an interrupt
+does not resume execution on a halted processor.
+
+The processor is canonically in an interrupt context under the following formal definition:
+
+- The processor enters an interrupt context when the program counter is set to the address of the
+  interrupt handler as a result of the interrupt pin going active
+- The processor leaves an interrupt context when a `JMP ALWAYS RETIR` instruction is executed
+- Every instruction executed between entering and leaving the interrupt context exists within the
+  interrupt context
+
+Software MAY choose to ignore the interrupt by returning immediately from the interrupt handler.
+
+#### System Calls in Interrupts
+While the processor is in an interrupt context, system calls SHOULD not be executed. If a system
+call is performed in an interrupt context, the processor MUST fault with the reason "Control event"
+and the type "Improper system call".
+
+#### Canonical Interrupt Handler
+With `RSCRATCH` and `FLAGS` saved by the processor, interrupt handlers are free to modify them. One
+method of saving and restoring the full context in the interrupt handler is as follows:
+
+```asm
+Interrupt_Handler:
+    PUSH2 RAB
+    PUSH2 RCD
+    ...                         ; Save other general purpose registers
+
+    RSR RADDR RAB
+    PUSH2 RAB
+    ...                         ; Save other special registers
+
+    ;; Read the interrupt queue, dispatch a service routine, drain the queue
+
+    ...                         ; Restore other special registers
+    POP2 RAB
+    WSR RADDR RAB
+
+    ...                         ; Restore other general purpose registers
+    POP2 RCD
+    POP2 RAB
+
+    RETI                        ; Return from the interrupt
+```
+
+### Privilege Extension
+
+The Privilege Extension segments the capabilities of the processor into two distinct levels of
+privilege, which MAY be used to limit the actions taken by untrusted software.
+
+Machine Mode grants access to all functionality of the processor, and is similar in scope to the
+core architecture without the Privilege Extension. User Mode restricts access to certain features of
+the core architecture, and provides a way to manage memory I/O at a more cautious level of
+privilege.
+
+#### `PRIVS`
+Privilege is tracked and controlled using the `PRIVS` special register, which is defined as part of
+the Privilege Extension. It is a flags register with the following fields:
+
+| Flag | Bit | Commentary |
+|------|-----|--------------------------------------------------------------|
+| `R` | 0 | The privilege ring bit. 0 for Machine Mode, 1 for User Mode. |
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        {"name": "R", "bits": 1},
+        {"name": "Reserved (optional)", "bits": 15}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+#### User Mode Restrictions
+
+When the processor is in User Mode, the following actions MUST cause a privilege-related fault:
+
+- Execution of `HALT`
+- Execution of `RSR` except on `SADDR`, `RADDR`, `FLAGS`, and `PRIVS`
+- Execution of `WSR` except on `SADDR`, `RADDR`, and `FLAGS`
+- Execution of the special register variant of `JMP` except on `SADDR`, `RADDR`, `FLAGS`, and
+  `PRIVS`
+- Access to memory (read, write, or instruction fetch) if the active MPU region configuration does
+  not grant appropriate permissions to complete the memory access.
+
+If a privilege error is detected, the processor MUST preempt the instruction which caused the error,
+discard any partial result of the instruction, and jump to the fault handler. The `CAUSE` special
+register MUST be set to indicate the privilege error for the instruction use or memory access.
+
+#### Memory Protection Unit
+
+An implementation supporting the Privilege Extension MUST provide the memory protection unit
+described in this subsection. If a memory access is performed without the proper permissions, a
+"Privileged access" fault MUST occur.
+
+The MPU is comprised of four software-configurable region registers which have windowed access
+through the `MPUCF` special register.
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        {"name": "Execute", "bits": 1},
+        {"name": "Write", "bits": 1},
+        {"name": "Read", "bits": 1},
+        {"name": "Index", "bits": 2},
+        {"name": "Size", "bits": 3},
+        {"name": "Base", "bits": 8}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+When `MPUCF` is written with `WSR`, the `MPUCF.Index`th region register MUST be updated with the new
+information in the other fields of `MPUCF`, which MUST take effect for the fetch and execution of
+the next instruction following the `WSR`. A region is always naturally aligned to its own size. The
+low `MPUCF.Size` bits of `MPUCF.Base` do not affect which addresses the region covers, so the base
+page of the region is `B = (MPUCF.Base >> Size) << Size`. The memory referenced by the region spans
+the addresses from `B << 8` inclusive to `(B + 2 ** Size) << 8` exclusive. In other words, the
+region spans `2 ** Size` of the 256-byte pages, from the page `B` inclusive to the page `B + 2 **
+Size` exclusive.
+
+Equivalently, an address is within the region if `(Address >> 8) >> Size == MPUCF.Base >> Size`. The
+low bits of `MPUCF.Base` which do not participate in this comparison are ignored rather than
+illegal, and are retained to be read back by `RSR`. Every value of `MPUCF.Base` therefore describes
+a region, and no region extends past the page `0xFF`.
+
+The `MPUCF.Read`, `MPUCF.Write`, and `MPUCF.Execute` permission bits apply only when the processor
+is in User Mode. The MPU configuration does not add additional constraints to memory operations
+performed in Machine Mode. If an address is not covered by any MPU region, the processor MUST assume
+no User Mode permissions are granted for any kind of memory access at that address.
+
+If multiple MPU regions contain the same page(s), the permissions for the region with the lower
+`MPUCF.Index` value MUST be used.
+
+Reads of `MPUCF` with `RSR` MUST return the region information and index for the last index written
+(which is `0x0000` on reset, where `MPUCF.Index` initializes to zero, along with all fields of all
+four region registers).
+
+#### Points of Privilege Change
+
+Under normal operation, the processor is expected to change privilege modes when the following occur
+and the Privilege Extension is enabled:
+
+- When any fault occurs which requires the processor to jump to the fault handler (including a User
+  Mode privilege error), the processor must first set `PRIVS.R` to 0.
+- Under the System Call Extension, when the `SYSCALL` instruction is executed and the exception bit
+  is 1, `PRIVS.R` must be set to 0 before the system call handler is entered.
+- Under the System Call Extension, when the processor is returned from a system call context, the
+  `PRIVS.R` bit must be restored to its initial value before the `SYSCALL`.
+- Under the Interrupt Extension, when an interrupt is taken, `PRIVS.R` must be set to 0 before the
+  interrupt handler is entered.
+- Under the Interrupt Extension, when the processor is returned from an interrupt context, the
+  `PRIVS.R` bit must be restored to its initial value before the interrupt occurred. Note that
+  interrupts may trigger while the processor is in a system call context, in which case returning
+  from the interrupt and returning from the system call will restore different ring bit values.
+- When `WSR` is executed on the `PRIVS` special register from Machine Mode, the updated ring bit
+  must take effect for the next instruction.
+
+All privilege changes MUST be performed automatically by the processor when an appropriate condition
+is detected, except for direct writes to `PRIVS` via `WSR` from Machine Mode.
+
+The values which the processor restores automatically are held in internal storage which is not
+addressable as a special register, and which software can neither read nor write. The `PRIVS` value
+saved on entry to a system call context and the `PRIVS` value saved on entry to an interrupt context
+occupy independent slots, so an interrupt taken inside a system call context does not disturb the
+value that the system call return will restore. Because the restore overwrites `PRIVS` entirely, a
+`WSR` to `PRIVS` performed inside a system call or interrupt context does not affect the ring bit
+after the corresponding return.
+
+A context return performed while the Privilege Extension is disabled MUST NOT restore the saved
+ring bit. Software SHOULD NOT disable the Privilege Extension inside a system call or interrupt
+context, as doing so would cause a `RETSC`/`RETIR` to unconditionally return in Machine Mode, which
+is likely not the expected behavior.

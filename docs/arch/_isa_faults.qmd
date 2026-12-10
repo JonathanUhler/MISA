@@ -1,0 +1,58 @@
+## Faults
+
+Fault conditions occur when something goes wrong during program execution. Some fault conditions are
+not specific to any one instruction and MUST be detected for every instruction:
+
+- An instruction whose encoding fails to decode raises the `CAUSE` Reason "Instruction usage" with
+  the `CAUSE` Type "Illegal instruction".
+- An instruction which advances the program counter sequentially past the end of the address space
+  raises the `CAUSE` Reason "Memory usage" with the `CAUSE` Type "PC overflow". Instructions which
+  set the program counter from a branch target instead of advancing it sequentially cannot raise
+  this fault. The same fault is raised when the program counter is `0xFFFF`, because the high byte
+  of the instruction word would be fetched from outside the address space. A branch to `0xFFFF`
+  therefore does not fault at the branch itself, but on the following step when the instruction word
+  at `0xFFFF` is fetched.
+- An instruction fetch from an address that the implementation does not provide raises the `CAUSE`
+  Reason "Memory usage" with the `CAUSE` Type "Unmapped address".
+- An instruction fetch from an address that the implementation does not make executable raises the
+  `CAUSE` Reason "Memory usage" with the `CAUSE` Type "Invalid access".
+- If the Privilege Extension is enabled and the processor is in User Mode, an instruction fetch from
+  an address that is not user-executable raises the `CAUSE` Reason "Memory usage" with the `CAUSE`
+  Type "Privileged access".
+
+Instruction fetches require loading two bytes from memory. If a fault occurs during either fetch,
+the processor MUST handle the fault according to its type, and discard the partially-fetched
+instruction word. The processor MUST behave as if the low byte of an instruction word is fetched
+first, and take that fault if fetching both bytes of the instruction word would each cause a
+(potentially different) fault. The exception is "PC overflow", which takes precedence over any other
+fault from either byte of the instruction word.
+
+The faults which are specific to individual instructions are enumerated under the "Faults" label of
+each instruction in the Base Instructions section.
+
+When a fault is detected, the processor MUST set the `CAUSE` register based on the type of fault,
+set the `FAULT` register to the program counter at the time the fault was detected, and then set the
+program counter to the fault vector address stored in memory at `0xFFFC - 0xFFFD`. Execution MUST
+then continue in the fault handler, which is software-defined and MAY attempt recovery, dump
+diagnostic information, or simply halt.
+
+For every fault other than a PC overflow or failure to read a vector table address, the program
+counter at the time of the fault is the address of the instruction which caused it. A PC overflow
+raised by a sequential increment records the address of the last instruction before the overflowing
+PC value. A PC overflow raised by a program counter of `0xFFFF` records `0xFFFF`, the address at
+which an instruction word could not be fetched. A vector table address which cannot be read records
+the lower address of the vector.
+
+A fault MUST leave the processor state unchanged apart from `CAUSE`, `FAULT`, `PRIVS.R`, and the
+program counter. This applies both to a fault detected before or during the execution of an
+instruction, and to a fault detected while the processor is entering a handler, in which case the
+entry MUST be discarded along with the rest of the event that raised the fault. An interrupt whose
+handler address cannot be read therefore leaves `RETIR`, the automatically saved `RSCRATCH0`,
+`RSCRATCH1`, and `FLAGS`, and the interrupt context as they were. The exception is a PC overflow
+raised by a sequential increment, which is detected only after the instruction has completed. In
+that case, the effects of the instruction MUST be retained.
+
+A fault MUST NOT change whether the processor is in a system call context or an interrupt context.
+The fault handler executes in whichever context the processor was in when the fault was detected.
+Because being in an interrupt context is what masks interrupts, a fault which occurs inside an
+interrupt context leaves interrupts masked for the duration of the fault handler.

@@ -1,0 +1,384 @@
+## Control and Status Registers
+
+A few special registers MUST also be supported, which cannot be used as instruction operands, but
+can be read and written from general purpose registers with the `RSR` and `WSR`
+instructions. Special registers are generally wider 16-bit registers that are required for the
+operation of certain instructions.
+
+When used as operands for instructions, the special registers are encoded as follows:
+
+| ABI Name | Encoding |
+|----------|------------------------------------|
+| Reserved | 0000 |
+| `SADDR` | 0001 |
+| `RADDR` | 0010 |
+| `FLAGS` | 0011 |
+| `CAUSE` | 0100 |
+| `EXTNS` | 0101 |
+| `FAULT` | 0110 |
+| Reserved | 0111 |
+| `RETSC` | 1000 (under System Call Extension) |
+| `RETIR` | 1001 (under Interrupt Extension) |
+| `PRIVS` | 1010 (under Privilege Extension) |
+| `MPUCF` | 1011 (under Privilege Extension) |
+| Reserved | 1100 - 1111 |
+
+The special register encodings marked as reserved MUST NOT be emitted by an assembler. A special
+register which is marked above as belonging to an architecture extension is only available when that
+extension is enabled. An instruction which names a reserved or unavailable special register as an
+operand fails to decode, and MUST raise a fault with the `CAUSE` Reason "Instruction usage" and the
+`CAUSE` Type "Illegal instruction". This applies to the `CSR` operand of `RSR`, `WSR`, and the
+special register variant of `JMP`. Note that under the Dynamic Hardware Extension this makes the
+legality of a fixed instruction word depend on the current value of the `EXTNS` register.
+
+Several of the special registers described below contain fields which are marked as reserved, and
+several specify a required width alongside further optional bits. Every bit of a special register
+which is reserved, or which an implementation does not provide because it chose a narrower width,
+MUST read as zero and MUST ignore writes.
+
+The following sub-sections describe the purpose and layout of each special register.
+
+### `SADDR`
+
+The stack address or stack pointer. `SADDR` MUST be at least an 8-bit register (supporting stack
+addresses `0x00` - `0xFF` with an optional high 8-bit prefix) and MUST not be more than a 16-bit
+register.
+
+Stack arithmetic MUST NOT leave the implemented width of `SADDR`. On an implementation with a narrow
+`SADDR`, an update which would carry into an unimplemented bit raises the `CAUSE` Reason "Memory
+usage" with the `CAUSE` Type "Address overflow" instead of wrapping. The fault therefore acts as a
+hardware stack bounds protection.
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        {"name": "SADDR LO (required)", "bits": 8},
+        {"name": "SADDR HI (optional)", "bits": 8}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+### `RADDR`
+
+The return address. `RADDR` MUST be wide enough to store an absolute address for the connected
+memory, which SHOULD be 16-bit.
+
+The return address special register is not used by specific base instructions, but provides a
+dedicated 16-bit-wide register for subroutine calling. The `JAL` instruction MUST set the `RADDR`
+register with the address of the instruction after the `JAL` when its branch is taken. A `JAL` whose
+comparison evaluates false does not modify `RADDR`. Returning to the location in `RADDR` can be done
+with a `RSR` and `JMP` or a `JMP` using `RADDR` as the branch target.
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        {"name": "RADDR", "bits": 16},
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+### `FLAGS`
+
+Conditional branching in the MISA architecture is based on ALU flag values for comparing integers.
+Both branching instructions, `JAL` and `JMP`, MUST use these flags to make decisions on whether a
+branch will be taken.
+
+`FLAGS` MUST be set from the output of the ALU for each ALU operation, and not from the contents of
+the destination register. The instructions which MUST update the `FLAGS` register are: `ADD`, `ADC`,
+`SUB`, `SBB`, `AND`, `OR`, `XOR`, `RRC`. Instructions which MUST NOT update the `FLAGS` register
+are: `HALT`, `SET`, `LD`, `ST`, `RSR`, `WSR` (MUST NOT update `FLAGS` asynchronously through the ALU
+output, but MUST update `FLAGS` if writing directly to it), `JAL`, `JMP`. A conditional branch that
+relies on `FLAGS` SHOULD be performed immediately after the conditional comparison or a `WSR` to
+`FLAGS`.
+
+The `FLAGS` special register is a flags register (one bit per flag) which MUST be at least 4 bits
+and support the following:
+
+| Flag | Bit | Commentary |
+|------|-----|----------------------------------------------------------------------|
+| `Z` | 0 | Whether the last ALU operation's output was zero.  |
+| `C` | 1 | The adder carry out bit of the last ALU operation.  |
+| `N` | 2 | Whether the last ALU operation's output was negative (MSB = 1).  |
+| `V` | 3 | Whether the last ALU operation's output overflowed (sign inversion). |
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        {"name": "Z", "bits": 1},
+        {"name": "C", "bits": 1},
+        {"name": "N", "bits": 1},
+        {"name": "V", "bits": 1},
+        {"name": "Reserved (optional)", "bits": 12}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+#### Flag Results
+
+The four arithmetic instructions are all defined in terms of a single 8-bit adder. For operands `A`
+and `B` and a carry in `Cin`, the adder MUST produce the 9-bit value `{Cout, Result} = A + B + Cin`,
+where `Result` is the 8-bit value stored in the destination register.
+
+The flags are computed from the value the instruction produces, which is not necessarily the value
+stored in `RD`. When `RD` is `R0`, the computed value is discarded on the register write, but the
+flags are still set.
+
+Each arithmetic instruction uses the following ALU operands:
+
+| Instruction | `A` | `B` | `Cin` |
+|-------------|-------|--------|-------|
+| `ADD` | `RS1` | `RS2` | `0` |
+| `ADC` | `RS1` | `RS2` | `C` |
+| `SUB` | `RS1` | `~RS2` | `1` |
+| `SBB` | `RS1` | `~RS2` | `C` |
+
+Note that `SUB` and `SBB` subtract by adding the bitwise complement of `RS2`, so `C` is always a
+carry and never a borrow. A subtraction which requires no borrow produces `C == 1`, and one which
+requires a borrow produces `C == 0`.
+
+The flags are then set from the adder operands and its output:
+
+| Flag | Value |
+|------|-------------------------------------------------------------------------------------|
+| `Z` | `1` if `Result == 0x00`, otherwise `0` |
+| `C` | `Cout`, the carry out of bit 7 |
+| `N` | Bit 7 of `Result` |
+| `V` | `1` if bit 7 of `A` and bit 7 of `B` are equal and both differ from bit 7 of `Result` |
+
+: {tbl-colwidths="[10, 90]"}
+
+The remaining instructions which update `FLAGS` do not use the adder, and set the flags directly:
+
+| Instruction | `Z` | `C` | `N` | `V` |
+|--------------------|-------------------------|---------------|-------------------|-----|
+| `AND`, `OR`, `XOR` | `1` if `Result == 0x00` | `0` | Bit 7 of `Result` | `0` |
+| `RRC` | `1` if `Result == 0x00` | Bit 0 of `RS` | Bit 7 of `Result` | `0` |
+
+: {tbl-colwidths="[22, 26, 20, 22, 10]"}
+
+#### Flag Comparisons
+
+The `FLAGS` register can be accessed indirectly with the conditional jump instructions using special
+assembler symbols:
+
+| ABI Name | Logical Meaning | Encoding |
+|-----------------|------------------|----------|
+| `ALWAYS` | `1` | 000 |
+| `EQUAL` | `Z` | 001 |
+| `NOT_EQUAL` | `~Z` | 010 |
+| `BELOW` | `~C` | 011 |
+| `LESS` | `N ^ V` | 100 |
+| `GREATER_EQUAL` | `~(N ^ V)` | 101 |
+| `ABOVE_EQUAL` | `C` | 110 |
+| Reserved | - | 111 |
+
+These comparison flags, when passed as a conditional branch instruction operand, MUST perform the
+specified boolean logic on the fields of the `FLAGS` register. If the result is `1`, the branch is
+taken, otherwise the branch is not taken. The assumption is that a comparison of registers `RS1` and
+`RS2` is performed by invoking `SUB R0 RS1 RS2`, which sets the ALU flags appropriately for deciding
+`RS1 ? RS2` where `?` is a comparison operator. `LESS` and `GREATER_EQUAL` are signed comparisons
+and `BELOW` and `ABOVE_EQUAL` are the corresponding unsigned comparisons.
+
+The comparison encoding `111` is reserved and MUST NOT be emitted by an assembler. An instruction
+which specifies the reserved comparison encoding fails to decode, and MUST raise a fault with the
+`CAUSE` Reason "Instruction usage" and the `CAUSE` Type "Illegal instruction".
+
+Only four of the eight possible signed/unsigned inequalities have hardware support. The remaining
+inequalities MUST be obtained by reversing the operand order of the comparison. Given a comparison
+written as `RS1 ? RS2`:
+
+| Relation | Signedness | Comparison | Flag |
+|------------|------------|------------------|-----------------|
+| `RS1 < RS2` | Signed | `CMP RS1 RS2` | `LESS` |
+| `RS1 >= RS2` | Signed | `CMP RS1 RS2` | `GREATER_EQUAL` |
+| `RS1 > RS2` | Signed | `CMP RS2 RS1` | `LESS` |
+| `RS1 <= RS2` | Signed | `CMP RS2 RS1` | `GREATER_EQUAL` |
+| `RS1 < RS2` | Unsigned | `CMP RS1 RS2` | `BELOW` |
+| `RS1 >= RS2` | Unsigned | `CMP RS1 RS2` | `ABOVE_EQUAL` |
+| `RS1 > RS2` | Unsigned | `CMP RS2 RS1` | `BELOW` |
+| `RS1 <= RS2` | Unsigned | `CMP RS2 RS1` | `ABOVE_EQUAL` |
+
+: {tbl-colwidths="[22, 18, 28, 32]"}
+
+### `CAUSE`
+
+The `CAUSE` special register holds information about the status of the processor during exceptions,
+faults, and termination. It MUST be set when the `HALT` instruction is executed, when syscalls are
+made under the System Call Extension, and when fault behavior (such as a malformed instruction
+decode) occurs during execution.
+
+The `CAUSE` register retains its value until the processor records a new cause or software
+overwrites it with `WSR`. The processor never returns `CAUSE` to the Reason "None" state, which is
+only its reset value. Reading `CAUSE` is therefore meaningful in response to a known event, such as
+entering the fault handler or the system call handler. Software which needs to distinguish a new
+cause from a stale one SHOULD clear `CAUSE` with `WSR CAUSE R0 R0` once it has been handled.
+
+`CAUSE` is a 16-bit register with the following fields:
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        {"name": "Reason", "bits": 3},
+        {"name": "Type", "bits": 3},
+        {"name": "Reserved", "bits": 2},
+        {"name": "Extended status", "bits": 8}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+| Reason | Encoding |
+|-------------------|----------|
+| None | 000 |
+| Instruction usage | 001 |
+| Memory usage | 010 |
+| Control event | 011 |
+
+#### `CAUSE` Reason: None
+The `CAUSE` register does not represent an exception, or represents an unknown/generic exception
+without a reason. This is the reset value of `CAUSE`, and the processor does not write it at any
+other time. If the reason is 000, the Type and Extended status fields have no significance.
+
+#### `CAUSE` Reason: Instruction Usage
+The exception cause is related to the use of a specific instruction or class of instructions. The
+valid Type fields are:
+
+| Type | Encoding | Commentary |
+|------------------------|----------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Halt instruction | 000 | The `HALT` instruction was executed. Extended status is the value of the `RS` operand register. Under the System Call Extension, this reason indicates that the `SYSCALL` instruction was executed. |
+| Illegal instruction | 001 | An ill-formed instruction failed to decode. Extended status is not used.  |
+| Privileged instruction | 010 | A privileged instruction was executed while in User Mode (under Privilege Extension). Extended status is not used. |
+
+: {tbl-colwidths="[20, 15, 65]"}
+
+#### `CAUSE` Reason: Memory Usage
+The exception cause is related to the use of an address or memory operation. The valid Type fields
+are as follows. Bits 0-2 in the extended status fields for all Types except "PC overflow" MUST be
+one-hot vectors indicating the kind of memory access that the fault describes, except for "Address
+overflow", where bits 0-4 are a one-hot vector (bit 3 or bit 4 MUST take precedence over bits 0-2).
+
+| Type | Encoding | Commentary |
+|-------------------|----------|----------------------------------------------------------------------------------------------|
+| Address overflow | 000 | The computation of an address left the range it is required to stay within, either because an effective address left the 16-bit address range (including link-register calculations) or because a stack operation caused `SADDR` to overflow or underflow its implemented width. The extended status is set as follows: bit 0 = execute was attempted, bit 1 = write was attempted, bit 2 = read was attempted, bit 3 = a stack operation caused `SADDR` to overflow or underflow its implemented width, bit 4 = a link register calculation for `RADDR` or `RETSC` overflowed or underflowed the 16-bit address range, bits 5-7 = reserved. |
+| PC overflow | 001 | The program counter overflowed an unsigned 16-bit value. Extended status is not used. |
+| Privileged access | 010 | An access to memory was attempted while in User Mode (under Privilege Extension) without the appropriate permissions in the MPU regions. The extended status is set as follows: bit 0 = execute was attempted, bit 1 = write was attempted, bit 2 = read was attempted, bits 3-7 = reserved. |
+| Vector write | 011 | A `ST` instruction attempted to write an address between `0xFFF0` and `0xFFFF`, inclusive, which is the reset vector table. The extended status is set as follows: bits 0-2 = `0b010`, bit 3 = reserved, bits 4-7 = the low nibble of the address the store would have written. |
+| Invalid access | 100 | A certain kind of access (read, write, or execute) to memory was attempted at an address which does not support that kind of access. The extended status is set as follows: bit 0 = execute was attempted, bit 1 = write was attempted, bit 2 = read was attempted, bits 3-7 = reserved. |
+| Unmapped address | 101 | A memory operation attempted to access an address which is outside the mapped memory space. The extended status is set as follows: bit 0 = execute was attempted, bit 1 = write was attempted, bit 2 = read was attempted, bits 3-7 = reserved. |
+
+: {tbl-colwidths="[20, 15, 65]"}
+
+An implementation raises "Address overflow" when the computation of an address leaves the range it
+is required to stay within. No address is produced in this case, so the memory operation has no
+location whose properties could be examined. This fault applies to every implementation, including
+one which maps the entire 16-bit address range.
+
+An implementation raises "Unmapped address" when a memory operation names a well-formed address at
+which the implementation provides no memory. An implementation which maps the entire 16-bit address
+range never raises this fault.
+
+An implementation raises "Invalid access" when a memory operation addresses memory that the
+implementation provides, but attempts the wrong type of access (e.g. a write to read-only memory).
+This fault MUST occur regardless of privilege mode or the Privilege Extension being enabled. The
+method that the processor uses to determine whether a particular kind of memory access is invalid at
+a specific address is implementation-defined.
+
+Multiple memory usage fault conditions may occur simultaneously (e.g. a User Mode write to an
+address without write permissions, which is also not mapped in the first place). In such a case, the
+following total ordering, from highest to lowest precedence, MUST apply to decide which fault is
+reported:
+
+1. PC overflow
+2. Address overflow
+3. Privileged access
+4. Unmapped address
+5. Vector write
+6. Invalid access
+
+"Address overflow" ranks above the faults which describe a specific address because an address
+computation which leaves its range produces no address for those faults to describe.
+
+The effective address of a `LD` or `ST` is the sum of a 16-bit base and a sign extended immediate
+offset, which MUST NOT wrap. If an effective address is calculated to be below `0x0000` or above
+`0xFFFF`, the processor MUST raise "Address overflow", and MUST NOT perform a memory access or
+update `SADDR`. For the stack variants of `LD` and `ST`, the same rule applies to the updated value
+of `SADDR`, except that the bound is the implemented width of `SADDR` rather than the full 16-bit
+address range. On an implementation with a 16-bit `SADDR` the two bounds are the same.
+
+Note that this differs from the program counter, where both passing `0xFFFF` on a sequential
+increment and fetching an instruction word at `0xFFFF` raise "PC overflow" rather than "Address
+overflow".
+
+#### `CAUSE` Reason: Control Event
+The exception cause is related to an exception or interrupt control flow event. The valid Type
+fields are:
+
+| Type | Encoding | Commentary |
+|----------------------------|----------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Improper return context | 000 | Either: `JMP ALWAYS RETSC` was executed outside of a system call context or inside of an interrupt context; `JMP ALWAYS RETIR` was executed outside of an interrupt context. The extended status is set as follows: bit 0 = in system call context, bit 1 = in interrupt context, bits 2-3 = reserved, bits 4-7 = `JMP` target CSR register index. |
+| Conditional context return | 001 | `JMP` was executed with a branch target of `RETSC` or `RETIR` but a comparison other than `ALWAYS`. The extended status is set as follows: bits 0-2 = comparison type, bit 3 = reserved, bits 4-7 = `JMP` target CSR register index.  |
+| Improper system call | 010 | A system call was executed while the processor was in a system call or interrupt context. The extended status is set as follows: bit 0 = in system call context, bit 1 = in interrupt context.  |
+
+: {tbl-colwidths="[20, 15, 65]"}
+
+### `EXTNS`
+
+The `EXTNS` special register is a flags register that holds information about which (if any)
+architectural extensions are supported by the hardware. All implementations of the MISA architecture
+MUST include the `EXTNS` register, even those which only implement the core architecture. A
+core-only implementation can be identified by `EXTNS == 0x0000`.
+
+Unlike most special registers, writes to `EXTNS` MAY be ignored (i.e. the register MAY have a
+hard-coded value). For more information on writes to `EXTNS`, see the Dynamic Hardware Extension.
+Note that bit 0 (the Dynamic Hardware Extension) MUST ignore writes regardless of its state,
+preventing the Dynamic Hardware Extension from disabling itself.
+
+`EXTNS` MUST support at least the following bits:
+
+| Bit | Extension |
+|-----|----------------------------|
+| 0 | Dynamic Hardware Extension |
+| 1 | System Call Extension |
+| 2 | Privilege Extension |
+| 3 | Interrupt Extension |
+
+
+### `FAULT`
+
+The `FAULT` special register holds the value of the program counter at the time a fault occurs. It
+is closely related to the `CAUSE` special register, which gives information on why the fault at
+address `FAULT` occurred. The fault location is only set when fault behavior occurs during
+execution. Successful execution of the `HALT` and `SYSCALL` (under the System Call Extension)
+instructions will not update the `FAULT` register.
+
+`FAULT` SHOULD be used as a diagnostic tool to understand the nature of a fault condition, but
+SHOULD NOT be used as a branch target. Attempting to return to the address at `FAULT` does not
+restore any processor state, which can lead to unexpected behavior. Writes to `FAULT` are allowed,
+but have no particular purpose.
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        {"name": "FAULT", "bits": 16},
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```

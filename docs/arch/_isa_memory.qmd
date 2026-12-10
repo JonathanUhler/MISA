@@ -1,0 +1,105 @@
+## Memory
+
+The MISA architecture MAY support up to a 16-bit address bus for memory operations, and memory MUST
+be byte-addressable. While the memory map for applications using the MISA architecture is generally
+free for the user to decide, this section will cover both a recommended map and specific regions
+which are required by all maps.
+
+### Required Memory Regions
+
+The region 0xFFF0 - 0xFFFF MUST be reserved for a reset vector table. When the processor is taken
+out of reset, the program counter MUST be initialized to the address stored in memory at 0xFFFE -
+0xFFFF and begin execution there.
+
+The reset vector table MUST never be writable by any software, in any privilege level and under any
+set of extensions. If a `ST` instruction attempts to write an address in the range `0xFFF0 -
+0xFFFF`, the appropriate "Memory usage" fault MUST occur, and `SADDR` MUST not be updated (if
+executing the stack variant of `ST`).
+
+The address this fault tests is the address the store would write, which is not always the effective
+address. For the register base variant of `ST` the two are the same. For the stack variant the store
+writes the current value of `SADDR` and applies the immediate offset to `SADDR` afterwards, so the
+address tested is the current value of `SADDR` and not the updated one. A push which writes outside
+the table MUST be performed even if the updated `SADDR` is within the table, and a push which writes
+inside the table MUST fault even if the updated `SADDR` is outside the table.
+
+The reset vector table contains the following function pointers:
+
+| Vector Address | Purpose |
+|-------------------|-----------------------------------------------|
+| `0xFFF0 - 0xFFF1` | Reserved |
+| `0xFFF2 - 0xFFF3` | Reserved |
+| `0xFFF4 - 0xFFF5` | Reserved |
+| `0xFFF6 - 0xFFF7` | Reserved |
+| `0xFFF8 - 0xFFF9` | Interrupt handler (under Interrupt Extension) |
+| `0xFFFA - 0xFFFB` | Syscall handler (under System Call Extension) |
+| `0xFFFC - 0xFFFD` | Fault handler |
+| `0xFFFE - 0xFFFF` | Reset handler |
+
+Every vector in this table stores its address as little-endian, with the low byte at the lower of
+the two addresses.
+
+The vector table SHOULD always be mapped and capable of being read. If a vector address cannot be
+read (e.g. because it is in unmapped memory), the appropriate "Memory usage" fault MUST occur. In
+such a case, the `FAULT` register MUST be set to the lower address of the vector (e.g. `0xFFFE`
+for the reset handler). If the fault handler address itself cannot be read, the processor MUST
+set `CAUSE` and `FAULT` for the "Memory usage" error that occurred, and then the processor MUST
+halt. If the interrupt handler address (under the Interrupt Extension) cannot be read when an
+interrupt occurs, the processor MUST discard the interrupt, and then handle the vector-read memory
+fault. When the processor halts in this way, the `CAUSE` and `FAULT` values describe the failed
+vector read, so the fault which led to it cannot be recovered from those registers.
+
+A vector table read is performed in Machine Mode, because the processor sets `PRIVS.R` to 0 before
+it reads the vector. The MPU region configuration therefore MUST NOT be consulted for a vector
+read, and the only faults such a read can raise are "Unmapped address" and "Invalid access". A
+vector occupies two addresses, and the processor MUST behave as if the lower address is read first,
+so a vector whose two bytes would raise different faults reports the fault of its lower byte.
+
+### Recommended Memory Map
+
+The linker script recommended by default is as follows:
+```
+// Zero page, which may have fast access on some hardware
+SECTION 0x0000 - 0x00FF : direct ;
+
+// Stack, SADDR initialized to 0x(01)FF and decrements
+SECTION 0x0100 - 0x01FF : ;
+
+// RAM, may support software-implemented stack or heap
+SECTION 0x0200 - 0x7FFF : data bss ;
+
+// Memory-mapped IO and IO buffers
+SECTION 0x8000 - 0xBFFF : ;
+
+// Program ROM
+SECTION 0xC000 - 0xFFEF : text rodata ;
+
+// Vector table
+SECTION 0xFFF0 - 0xFFFF : vectors ;
+```
+
+Which defines the following sections by convention:
+
+| Section | Commentary |
+|-----------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `direct` | Contents to place in the first 256-byte page. This page may support faster memory operations on certain hardware implementations, and thus may be a desirable target for frequently accessed data. |
+| `data` | Initialized global data that is mutable.  |
+| `bss` | Declared but uninitialized global data that is mutable. Runtime/startup code should initialize `bss` symbols to zero.  |
+| `text` | Executable and immutable program code.  |
+| `rodata` | Initialized global constants.  |
+| `vectors` | A small region for reset vector function addresses.  |
+
+: {tbl-colwidths="[10, 90]"}
+
+### Stack Conventions
+
+The stack SHOULD be towards-lower-address, which grows towards `0x0000` on pushes and contracts
+towards `0xFFFF` on pops. This convention SHOULD be respected regardless of the supported width of
+the `SADDR` special register or the location in memory of the stack.
+
+Stack operations SHOULD respect the convention of the `PUSH` and `POP` assembler macros. That is,
+pushing to the stack SHOULD write before decrementing `SADDR`, and popping from the stack SHOULD
+increment `SADDR` before reading.
+
+Multi-byte pushes and pops SHOULD be logically equivalent to chaining several `PUSH` or `POP`
+assembler macros.
