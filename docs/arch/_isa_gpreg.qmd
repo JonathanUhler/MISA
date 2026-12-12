@@ -25,8 +25,7 @@ data storage, defined by the following ABI:
 The `R0` register MUST be hard-wired to ignore writes and always return the value `0b00000000` on
 reads. Wide registers are formed by two general-purpose registers, which MUST be equivalent to using
 the two 8-bit register names in order. For instance, `RAB` MUST be semantically equivalent to `RA,
-RB` in that order. General purpose registers are taken as the operands to most instructions which
-operate on registers.
+RB` in that order. General purpose registers are taken as the operands to most instructions.
 
 Argument and return registers SHOULD be `RA` - `RF` and `RT`. The `RT` register SHOULD be used as
 the first return register, if the value being returned logically fits in a single (not wide)

@@ -17,6 +17,8 @@ restriction cannot be violated when the operands are written using the wide regi
 pairs are always identical or disjoint.
 
 ### `ADD2`
+**Architecture:** Core
+
 Usage: `ADD2 RD1 RD2 RS1 RS2 RS3 RS4`
 
 Description: Add the 16-bit values `{RS1, RS2}` and `{RS3, RS4}` and store the result in `{RD1,
@@ -29,6 +31,8 @@ ADC RD1 RS1 RS3
 ```
 
 ### `AND2`
+**Architecture:** Core
+
 Usage: `AND2 RD1 RD2 RS1 RS2 RS3 RS4`
 
 Description: Compute the bitwise AND of the contents of `{RS1, RS2}` and `{RS3, RS4}` and store the
@@ -41,6 +45,8 @@ AND RD1 RS1 RS3
 ```
 
 ### `CALL`
+**Architecture:** Core
+
 Usage: `CALL IMM`
 
 Description: Jump to the subroutine at the address `IMM` and link with the `RADDR` special register.
@@ -53,6 +59,8 @@ JAL ALWAYS RSCRATCH0 RSCRATCH1
 ```
 
 ### `CLR`
+**Architecture:** Core
+
 Usage: `CLR`
 
 Description: Set the `FLAGS` special register to zero, effectively lowering all flags.
@@ -63,6 +71,8 @@ WSR FLAGS R0 R0
 ```
 
 ### `CMP`
+**Architecture:** Core
+
 Usage: `CMP RS1 RS2`
 
 Description: Perform an arithmetic operation which will set the `FLAGS` register such that the
@@ -76,6 +86,8 @@ SUB R0 RS1 RS2
 ```
 
 ### `DEC`
+**Architecture:** Core
+
 Usage: `DEC RS`
 
 Description: Decrement the value in `RS` by 1.
@@ -87,6 +99,8 @@ SBB RS RS R0
 ```
 
 ### `GOTO`
+**Architecture:** Core
+
 Usage: `GOTO IMM`
 
 Description: Unconditionally jump to the address `IMM`.
@@ -99,6 +113,8 @@ JMP ALWAYS RSCRATCH0 RSCRATCH1
 ```
 
 ### `INC`
+**Architecture:** Core
+
 Usage: `INC RS`
 
 Description: Increment the value in `RS` by 1.
@@ -110,6 +126,8 @@ ADC RS RS R0
 ```
 
 ### `JALI`
+**Architecture:** Core
+
 Usage: `JALI CMP IMM`
 
 Description: If the comparison type `CMP` is true as determined by the current ALU flags, set
@@ -123,6 +141,8 @@ JAL CMP RSCRATCH0 RSCRATCH1
 ```
 
 ### `JMPI`
+**Architecture:** Core
+
 Usage: `JMPI CMP IMM`
 
 Description: If the comparison type `CMP` is true as determined by the current ALU flags, set `PC`
@@ -136,6 +156,8 @@ JMP CMP RSCRATCH0 RSCRATCH1
 ```
 
 ### `MOV`
+**Architecture:** Core
+
 Usage: `MOV RD RS1`
 
 Description: Copy the contents of `RS1` into `RD`.
@@ -146,6 +168,8 @@ OR RD RS1 R0
 ```
 
 ### `MOV2`
+**Architecture:** Core
+
 Usage: `MOV2 RD1 RD2 RS1 RS2`
 
 Description: Copy the contents of the 16-bit value `{RS1, RS2}` into `{RD1, RD2}`.
@@ -157,6 +181,8 @@ MOV RD1 RS1
 ```
 
 ### `NOP`
+**Architecture:** Core
+
 Usage: `NOP`
 
 Description: Do nothing.
@@ -167,6 +193,8 @@ SET R0 0x00
 ```
 
 ### `OR2`
+**Architecture:** Core
+
 Usage: `OR2 RD1 RD2 RS1 RS2 RS3 RS4`
 
 Description: Compute the bitwise OR of the contents of `{RS1, RS2}` and `{RS3, RS4}` and store the
@@ -179,6 +207,8 @@ OR RD1 RS1 RS3
 ```
 
 ### `POP`
+**Architecture:** Core
+
 Usage: `POP RD`
 
 Description: Increment `SADDR` by 1 byte and then load the byte at the new stack address into `RD`.
@@ -189,6 +219,8 @@ LD RD RSCRATCH1 +1
 ```
 
 ### `POP2`
+**Architecture:** Core
+
 Usage: `POP2 RD1 RD2`
 
 Description: Pop a 16-bit value off the stack and into `{RD1, RD2}`.
@@ -200,6 +232,8 @@ POP RD2
 ```
 
 ### `POPS`
+**Architecture:** Core
+
 Usage: `POPS CSR`
 
 Description: Pop a 16-bit value off the stack into the special register value `CSR`.
@@ -211,6 +245,8 @@ WSR CSR RSCRATCH
 ```
 
 ### `PUSH`
+**Architecture:** Core
+
 Usage: `PUSH RS`
 
 Description: Write `RS` onto the stack at `SADDR`, and then decrement `SADDR` by 1 byte.
@@ -221,6 +257,8 @@ ST RS RSCRATCH1 -1
 ```
 
 ### `PUSH2`
+**Architecture:** Core
+
 Usage: `PUSH2 RS1 RS2`
 
 Description: Push a 16-bit value onto the stack from `{RS1, RS2}`.
@@ -232,6 +270,8 @@ PUSH RS1
 ```
 
 ### `PUSHS`
+**Architecture:** Core
+
 Usage: `PUSHS CSR`
 
 Description: Push the 16-bit special register value in `CSR` onto the stack.
@@ -243,6 +283,8 @@ PUSH2 RSCRATCH
 ```
 
 ### `RET`
+**Architecture:** Core
+
 Usage: `RET`
 
 Description: Return to the address in `RADDR`.
@@ -252,7 +294,34 @@ Meaning:
 JMP ALWAYS RADDR
 ```
 
+### `RETI`
+**Architecture:** Interrupt Extension
+
+Usage: `RETI`
+
+Description: Return to the address in `RETIR`, exit the interrupt context, and restore saved
+processor state before the interrupt was taken.
+
+Meaning:
+```
+JMP ALWAYS RETIR
+```
+
+### `RETS`
+**Architecture:** System Call Extension
+
+Usage: `RETS`
+
+Description: Return to the address in `RETSC` and exit the system call context.
+
+Meaning:
+```
+JMP ALWAYS RETSC
+```
+
 ### `RRC2`
+**Architecture:** Core
+
 Usage: `RRC2 RD1 RD2 RS1 RS2`
 
 Description: Shift the 17-bit integer formed by `{C, RS1, RS2}` right by one bit. Store the shifted
@@ -265,6 +334,8 @@ RRC RD2 RS2
 ```
 
 ### `SET2`
+**Architecture:** Core
+
 Usage: `SET2 RS1 RS2 IMM`
 
 Description: Set both the `RS1` and `RS2` registers from the high and low halves of a 16-bit
@@ -277,6 +348,8 @@ SET RS2 (IMM & 0xFF)
 ```
 
 ### `SUB2`
+**Architecture:** Core
+
 Usage: `SUB2 RD1 RD2 RS1 RS2 RS3 RS4`
 
 Description: Subtract the 16-bit value `{RS3, RS4}` from `{RS1, RS2}` and store the result in `{RD1,
@@ -289,6 +362,8 @@ SBB RD1 RS1 RS3
 ```
 
 ### `XOR2`
+**Architecture:** Core
+
 Usage: `XOR2 RD1 RD2 RS1 RS2 RS3 RS4`
 
 Description: Compute the bitwise XOR of the contents of `{RS1, RS2}` and `{RS3, RS4}` and store the

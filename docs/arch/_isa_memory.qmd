@@ -7,13 +7,13 @@ which are required by all maps.
 
 ### Required Memory Regions
 
-The region 0xFFF0 - 0xFFFF MUST be reserved for a reset vector table. When the processor is taken
-out of reset, the program counter MUST be initialized to the address stored in memory at 0xFFFE -
-0xFFFF and begin execution there.
+The region `0xFFF0 - 0xFFFF` MUST be reserved for a reset vector table. When the processor is taken
+out of reset, the program counter MUST be initialized to the address stored in memory at `0xFFFE -
+0xFFFF`, and begin execution there.
 
-The reset vector table MUST never be writable by any software, in any privilege level and under any
+The reset vector table MUST NOT be writable by any software, in any privilege level, or under any
 set of extensions. If a `ST` instruction attempts to write an address in the range `0xFFF0 -
-0xFFFF`, the appropriate "Memory usage" fault MUST occur, and `SADDR` MUST not be updated (if
+0xFFFF`, the appropriate "Memory usage" fault MUST occur, and `SADDR` MUST NOT be updated (if
 executing the stack variant of `ST`).
 
 The address this fault tests is the address the store would write, which is not always the effective
@@ -41,23 +41,22 @@ the two addresses.
 
 The vector table SHOULD always be mapped and capable of being read. If a vector address cannot be
 read (e.g. because it is in unmapped memory), the appropriate "Memory usage" fault MUST occur. In
-such a case, the `FAULT` register MUST be set to the lower address of the vector (e.g. `0xFFFE`
-for the reset handler). If the fault handler address itself cannot be read, the processor MUST
-set `CAUSE` and `FAULT` for the "Memory usage" error that occurred, and then the processor MUST
-halt. If the interrupt handler address (under the Interrupt Extension) cannot be read when an
-interrupt occurs, the processor MUST discard the interrupt, and then handle the vector-read memory
-fault. When the processor halts in this way, the `CAUSE` and `FAULT` values describe the failed
-vector read, so the fault which led to it cannot be recovered from those registers.
+such a case, the `FAULT` register MUST be set to the lower address of the vector (e.g. `0xFFFE` for
+the reset handler). If the fault handler address itself cannot be read, the processor MUST set
+`CAUSE` and `FAULT` for the "Memory usage" error that occurred, and then the processor MUST halt. If
+the interrupt handler address (under the Interrupt Extension) cannot be read when an interrupt
+occurs, the processor MUST discard the interrupt, and then handle the vector-read memory fault.
 
 A vector table read is performed in Machine Mode, because the processor sets `PRIVS.R` to 0 before
-it reads the vector. The MPU region configuration therefore MUST NOT be consulted for a vector
-read, and the only faults such a read can raise are "Unmapped address" and "Invalid access". A
-vector occupies two addresses, and the processor MUST behave as if the lower address is read first,
-so a vector whose two bytes would raise different faults reports the fault of its lower byte.
+it reads the vector. The MPU region configuration therefore MUST NOT be consulted for a vector read,
+and the only faults such a read can raise are "Unmapped address" and "Invalid access". A vector
+occupies two addresses, and the processor MUST behave as if the lower address is read first, so a
+vector whose two bytes would raise different faults reports the fault of its lower byte.
 
 ### Recommended Memory Map
 
 The linker script recommended by default is as follows:
+
 ```
 // Zero page, which may have fast access on some hardware
 SECTION 0x0000 - 0x00FF : direct ;

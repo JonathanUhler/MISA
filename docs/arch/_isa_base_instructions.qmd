@@ -34,6 +34,8 @@ instruction whose encoding has a non-zero reserved field fails to decode, and MU
 with the `CAUSE` Reason "Instruction usage" and the `CAUSE` Type "Illegal instruction".
 
 ### `HALT`
+**Architecture:** Core
+
 Usage: `HALT RS`
 
 Description: Halt the processor and emit the contents of `RS` for debug.
@@ -64,6 +66,8 @@ Faults:
 - "Privileged instruction" if `HALT` is executed in User Mode under the Privilege Extension.
 
 ### `ADD`
+**Architecture:** Core
+
 Usage: `ADD RD RS1 RS2`
 
 Description: Add the content of `RS1` and `RS2` and store the result in `RD`.
@@ -91,6 +95,8 @@ Update Special[FLAGS];
 ```
 
 ### `ADC`
+**Architecture:** Core
+
 Usage: `ADC RD RS1 RS2`
 
 Description: Add the contents of `RS1`, `RS2`, and the `C` field of the `FLAGS` register and store
@@ -119,6 +125,8 @@ Update Special[FLAGS];
 ```
 
 ### `SUB`
+**Architecture:** Core
+
 Usage: `SUB RD RS1 RS2`
 
 Description: Subtract the contents of `RS2` from `RS1` and store the result in `RD`.
@@ -146,6 +154,8 @@ Update Special[FLAGS];
 ```
 
 ### `SBB`
+**Architecture:** Core
+
 Usage: `SBB RD RS1 RS2`
 
 Description: Add the contents of `RS1`, the bitwise complement of `RS2`, and the `C` field of the
@@ -176,6 +186,8 @@ Update Special[FLAGS];
 ```
 
 ### `AND`
+**Architecture:** Core
+
 Usage: `AND RD RS1 RS2`
 
 Description: Compute the bitwise AND of the contents of `RS1` and `RS2` and store the result in
@@ -204,6 +216,8 @@ Update Special[FLAGS];
 ```
 
 ### `OR`
+**Architecture:** Core
+
 Usage: `OR RD RS1 RS2`
 
 Description: Compute the bitwise OR of the contents of `RS1` and `RS2` and store the result in `RD`.
@@ -231,6 +245,8 @@ Update Special[FLAGS];
 ```
 
 ### `XOR`
+**Architecture:** Core
+
 Usage: `XOR RD RS1 RS2`
 
 Description: Compute the bitwise exclusive OR of the contents of `RS1` and `RS2` and store the
@@ -259,6 +275,8 @@ Update Special[FLAGS];
 ```
 
 ### `RRC`
+**Architecture:** Core
+
 Usage: `RRC RD RS`
 
 Description: Shift the 9-bit integer formed by `{C, RS}` right by one bit. Store the shifted result
@@ -291,6 +309,8 @@ Special[FLAGS.C] = Source & 0x01;
 ```
 
 ### `SET`
+**Architecture:** Core
+
 Usage: `SET RD IMM`
 
 Description: Store the provided 8-bit immediate value into `RD`.
@@ -316,6 +336,8 @@ Register[RD] = IMM;
 ```
 
 ### `LD`
+**Architecture:** Core
+
 Usage: `LD RD RSB IMM`
 
 Description: Load the 8-bit word at the address formed by `{RSB, RSB + 1} + IMM` into `RD`. The base
@@ -367,6 +389,8 @@ Faults:
   reads from.
 
 ### `ST`
+**Architecture:** Core
+
 Usage: `ST RD RSB IMM`
 
 Description: Store the 8-bit word in `RD` to the address formed by `{RSB, RSB + 1} + IMM`. The base
@@ -424,6 +448,8 @@ current value of `SADDR` for the stack variant, rather than the updated value, a
 Required Memory Regions subsection.
 
 ### `RSR`
+**Architecture:** Core
+
 Usage: `RSR CSR RS1 RS2`
 
 Description: Read the 16-bit control and status register `CSR` into the two 8-bit general purpose
@@ -457,6 +483,8 @@ Faults:
   special register other than `SADDR`, `RADDR`, `FLAGS`, and `PRIVS`.
 
 ### `WSR`
+**Architecture:** Core
+
 Usage: `WSR CSR RS1 RS2`
 
 Description: Write the contents formed by `{RS1, RS2}` into the 16-bit control and status register
@@ -490,6 +518,8 @@ Faults:
   writable from User Mode.
 
 ### `JAL`
+**Architecture:** Core
+
 Usage: `JAL CMP RS1 RS2`
 
 Description: If the comparison type `CMP` is true as determined by the current ALU flags, set
@@ -528,6 +558,8 @@ Faults:
   therefore cannot raise this fault.
 
 ### `JMP`
+**Architecture:** Core
+
 `JMP` has two variants depending on the branch target. The most significant bit of the instruction
 encoding identifies the target source.
 

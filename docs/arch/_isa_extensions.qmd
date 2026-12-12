@@ -9,9 +9,9 @@ functionalities.
 The Dynamic Hardware Extension enables writes to the `EXTNS` special register and thus dynamic
 support for the architecture extensions discussed in this section.
 
-**Note:** If the Dynamic Hardware Extension is supported, writes to the Dynamic Hardware Extension
-bit of the `EXTNS` special register MUST always be ignored. The extension cannot be used to disable
-itself at runtime.
+If the Dynamic Hardware Extension is supported, writes to the Dynamic Hardware Extension bit of the
+`EXTNS` special register MUST always be ignored. The extension cannot be used to disable itself at
+runtime.
 
 If the Dynamic Hardware Extension is not supported, writes to any bit of `EXTNS` MUST be
 ignored. The list of supported extensions is static and a property of the hardware itself. If
@@ -114,31 +114,8 @@ If a secondary `SYSCALL` is performed in a system call context, a fault MUST occ
 Reason "Control event" and the `CAUSE` Type "Improper system call".
 
 #### Returning From System Calls
-To return from system calls, the `RETSC` special register is defined, which stores the return
-address when a `SYSCALL` instruction is executed.
-
-```{python}
-#| echo: false
-import wavedrom
-from IPython.display import SVG
-SVG(wavedrom.render(str({
-    "reg": [
-        {"name": "RETSC", "bits": 16},
-    ],
-    "config": {"bits": 16}
-})).tostring())
-```
-
-The following pseudo-instruction is defined to return to this address easily:
-
-Usage: `RETS`
-
-Description: Return from a system call to the address in `RETSC`.
-
-Meaning:
-```
-JMP ALWAYS RETSC
-```
+To return from system calls, the `RETSC` special register is defined, along with the `RETS`
+pseudo-instruction.
 
 ### Interrupt Extension
 
@@ -159,9 +136,9 @@ executed. The `RETIR` special register is set to the address of that next instru
 from the interrupt resumes with the instruction which the interrupt preempted. An instruction which
 would have raised a fault is not executed, and raises its fault after the interrupt returns.
 
-When this happens, interrupts MUST be automatically disabled by the processor. If the interrupt pin
-is toggled, another interrupt MUST not be detected. Taking interrupts does not affect the `CAUSE`
-register like system calls or faults.
+When an interrupt is taken, interrupts MUST be automatically disabled by the processor. If the
+interrupt pin is toggled, another interrupt MUST NOT be detected. Taking interrupts does not affect
+the `CAUSE` register like system calls or faults.
 
 #### Interrupt Queue
 Information about which interrupt was triggered SHOULD be provided to the processor through a
@@ -230,50 +207,27 @@ that it modifies.
 Three exceptions are the `RSCRATCH0` and `RSCRATCH1` general-purpose registers, and the `FLAGS`
 special register. These registers MUST be automatically saved by the processor when an interrupt is
 triggered and automatically restored when returning from the interrupt. On entry, `RSCRATCH` is
-therefore the only register the handler can freely use before saving anything.
+therefore the only wide register that the handler can freely use before saving anything.
 
 The saved copies of these registers are held in internal storage which is not addressable as a
 special register, and which software can neither read nor write.
 
 #### Returning From Interrupts
-To return from interrupts, the `RETIR` special register is defined, which stores the return address
-when an interrupt is triggered.
+To return from interrupts, the `RETIR` special register is defined, along with the `RETI`
+pseudo-instruction.
 
-```{python}
-#| echo: false
-import wavedrom
-from IPython.display import SVG
-SVG(wavedrom.render(str({
-    "reg": [
-        {"name": "RETIR", "bits": 16},
-    ],
-    "config": {"bits": 16}
-})).tostring())
-```
-
-The following pseudo-instruction is defined to return to this address easily:
-
-Usage: `RETI`
-
-Description: Return from an interrupt to the address in `RETIR`.
-
-Meaning:
-```
-JMP ALWAYS RETIR
-```
-
-When the processor executes `JMP ALWAYS RETIR`, it MUST also perform the following actions
+When the processor executes `JMP ALWAYS RETIR` (`RETI`), it MUST also perform the following actions
 atomically:
 
 1. Restore `RSCRATCH0`, `RSCRATCH1`, `FLAGS`, and `PRIVS.R` (under the Privilege Extension)
 2. Set the program counter to the address in `RETIR`
 3. Leave the interrupt context and reenable interrupts
 
-Software MUST not return from an interrupt via `RSR RETIR RSCRATCH; JMP ALWAYS RSCRATCH`, as this is
+Software MUST NOT return from an interrupt via `RSR RETIR RSCRATCH; JMP ALWAYS RSCRATCH`, as this is
 not guaranteed to complete steps 1 and 3.
 
 #### Masking Interrupts
-Interrupt masking MUST not be controlled by software. If the Interrupt Extension is supported,
+Interrupt masking MUST NOT be controlled by software. If the Interrupt Extension is supported,
 interrupts can always be triggered. Only two conditions prevent a running processor from taking new
 interrupts:
 
@@ -300,9 +254,8 @@ The processor is canonically in an interrupt context under the following formal 
 Software MAY choose to ignore the interrupt by returning immediately from the interrupt handler.
 
 #### System Calls in Interrupts
-While the processor is in an interrupt context, system calls SHOULD not be executed. If a system
-call is performed in an interrupt context, the processor MUST fault with the reason "Control event"
-and the type "Improper system call".
+While the processor is in an interrupt context, system calls cannot be performed. If a system call
+is performed in an interrupt context, the processor MUST raise a "Improper system call" fault.
 
 #### Canonical Interrupt Handler
 With `RSCRATCH` and `FLAGS` saved by the processor, interrupt handlers are free to modify them. One
@@ -341,27 +294,6 @@ core architecture without the Privilege Extension. User Mode restricts access to
 the core architecture, and provides a way to manage memory I/O at a more cautious level of
 privilege.
 
-#### `PRIVS`
-Privilege is tracked and controlled using the `PRIVS` special register, which is defined as part of
-the Privilege Extension. It is a flags register with the following fields:
-
-| Flag | Bit | Commentary |
-|------|-----|--------------------------------------------------------------|
-| `R` | 0 | The privilege ring bit. 0 for Machine Mode, 1 for User Mode. |
-
-```{python}
-#| echo: false
-import wavedrom
-from IPython.display import SVG
-SVG(wavedrom.render(str({
-    "reg": [
-        {"name": "R", "bits": 1},
-        {"name": "Reserved (optional)", "bits": 15}
-    ],
-    "config": {"bits": 16}
-})).tostring())
-```
-
 #### User Mode Restrictions
 
 When the processor is in User Mode, the following actions MUST cause a privilege-related fault:
@@ -386,49 +318,6 @@ described in this subsection. If a memory access is performed without the proper
 
 The MPU is comprised of four software-configurable region registers which have windowed access
 through the `MPUCF` special register.
-
-```{python}
-#| echo: false
-import wavedrom
-from IPython.display import SVG
-SVG(wavedrom.render(str({
-    "reg": [
-        {"name": "Execute", "bits": 1},
-        {"name": "Write", "bits": 1},
-        {"name": "Read", "bits": 1},
-        {"name": "Index", "bits": 2},
-        {"name": "Size", "bits": 3},
-        {"name": "Base", "bits": 8}
-    ],
-    "config": {"bits": 16}
-})).tostring())
-```
-
-When `MPUCF` is written with `WSR`, the `MPUCF.Index`th region register MUST be updated with the new
-information in the other fields of `MPUCF`, which MUST take effect for the fetch and execution of
-the next instruction following the `WSR`. A region is always naturally aligned to its own size. The
-low `MPUCF.Size` bits of `MPUCF.Base` do not affect which addresses the region covers, so the base
-page of the region is `B = (MPUCF.Base >> Size) << Size`. The memory referenced by the region spans
-the addresses from `B << 8` inclusive to `(B + 2 ** Size) << 8` exclusive. In other words, the
-region spans `2 ** Size` of the 256-byte pages, from the page `B` inclusive to the page `B + 2 **
-Size` exclusive.
-
-Equivalently, an address is within the region if `(Address >> 8) >> Size == MPUCF.Base >> Size`. The
-low bits of `MPUCF.Base` which do not participate in this comparison are ignored rather than
-illegal, and are retained to be read back by `RSR`. Every value of `MPUCF.Base` therefore describes
-a region, and no region extends past the page `0xFF`.
-
-The `MPUCF.Read`, `MPUCF.Write`, and `MPUCF.Execute` permission bits apply only when the processor
-is in User Mode. The MPU configuration does not add additional constraints to memory operations
-performed in Machine Mode. If an address is not covered by any MPU region, the processor MUST assume
-no User Mode permissions are granted for any kind of memory access at that address.
-
-If multiple MPU regions contain the same page(s), the permissions for the region with the lower
-`MPUCF.Index` value MUST be used.
-
-Reads of `MPUCF` with `RSR` MUST return the region information and index for the last index written
-(which is `0x0000` on reset, where `MPUCF.Index` initializes to zero, along with all fields of all
-four region registers).
 
 #### Points of Privilege Change
 
@@ -461,7 +350,7 @@ value that the system call return will restore. Because the restore overwrites `
 `WSR` to `PRIVS` performed inside a system call or interrupt context does not affect the ring bit
 after the corresponding return.
 
-A context return performed while the Privilege Extension is disabled MUST NOT restore the saved
-ring bit. Software SHOULD NOT disable the Privilege Extension inside a system call or interrupt
-context, as doing so would cause a `RETSC`/`RETIR` to unconditionally return in Machine Mode, which
-is likely not the expected behavior.
+A context return performed while the Privilege Extension is disabled MUST NOT restore the saved ring
+bit. Software SHOULD NOT disable the Privilege Extension inside a system call or interrupt context,
+as doing so would cause a `RETSC`/`RETIR` to unconditionally return in Machine Mode, which is likely
+not the expected behavior.

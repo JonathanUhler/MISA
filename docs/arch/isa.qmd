@@ -1,3 +1,5 @@
+# Instruction Set Architecture
+
 {{< include _isa_intro.qmd >}}
 
 {{< include _isa_gpreg.qmd >}}

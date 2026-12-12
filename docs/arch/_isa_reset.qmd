@@ -12,7 +12,7 @@ When the processor is taken out of the reset state, some internal state MUST be 
   context on reset.
 - If the Interrupt Extension is enabled, any interrupt pin activity which occurred before the
   processor was taken out of reset must be discarded, so that no interrupt is taken until the pin is
-  next asserted.
+  next asserted while the Interrupt Extension is enabled.
 - If the Privilege Extension is supported (even if the extension is not enabled on reset), all four
   MPU regions MUST initialize with no User Mode permissions.
 - The reset vector address stored in memory at `0xFFFE - 0xFFFF` MUST be read and used to initialize
@@ -22,4 +22,4 @@ When the processor is taken out of the reset state, some internal state MUST be 
 If the reset vector cannot be read, the fault described in the Required Memory Regions subsection
 occurs, and the processor MUST begin execution in the fault handler rather than at the reset
 handler. If the fault handler address cannot be read either, the processor MUST halt without
-executing any instruction.
+executing any instructions.
