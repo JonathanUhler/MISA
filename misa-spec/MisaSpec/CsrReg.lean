@@ -16,9 +16,11 @@ inductive CsrReg where
   | retsc
   -- Interrupt extension
   | retir
+  | rscir
   -- Privilege extension
-  | privs
   | mpucf
+  -- System call extension, interrupt extension, or privilege extension
+  | cntxt
   deriving DecidableEq, Repr
 
 
@@ -28,9 +30,11 @@ def CsrReg.all : List CsrReg :=
     -- System call extension
     .retsc,
     -- Interrupt extension
-    .retir,
+    .retir, .rscir,
     -- Privilege extension
-    .privs, .mpucf
+    .mpucf,
+    -- System call extension, interrupt extension, or privilege extension
+    .cntxt
   ]
 
 
@@ -45,9 +49,11 @@ def CsrReg.enc : CsrReg -> HalfWord
   | .retsc => 0b1000#4
   -- Interrupt extension
   | .retir => 0b1001#4
+  | .rscir => 0b1010#4
   -- Privilege extension
-  | .privs => 0b1010#4
   | .mpucf => 0b1011#4
+  -- System call extension, interrupt extension, or privilege extension
+  | .cntxt => 0b1111#4
 
 
 def CsrReg.dec (n : HalfWord) : Option CsrReg :=
@@ -65,9 +71,11 @@ def CsrReg.name : CsrReg -> String
   | .retsc => "retsc"
   -- Interrupt extension
   | .retir => "retir"
+  | .rscir => "rscir"
   -- Privilege extension
-  | .privs => "privs"
   | .mpucf => "mpucf"
+  -- System call extension, interrupt extension, or privilege extension
+  | .cntxt => "cntxt"
 
 
 structure CsrFlags where
@@ -120,15 +128,65 @@ def CsrExtns.dec (n : SpecWord) : CsrExtns :=
     interrupt := n.getLsbD 3 }
 
 
+structure CsrCntxt where
+  ring    : Bool
+  enIr    : Bool
+  pendIr  : Bool
+  flagsIr : BitVec 4
+  ringIr  : Bool
+  inIr    : Bool
+  ringSc  : Bool
+  inSc    : Bool
+  deriving Repr
+
+
+def CsrCntxt.enc (cntxt : CsrCntxt) : SpecWord :=
+  BitVec.ofBool cntxt.inSc   ++
+  BitVec.ofBool cntxt.ringSc ++
+  BitVec.ofBool cntxt.inIr   ++
+  BitVec.ofBool cntxt.ringIr ++
+  cntxt.flagsIr              ++
+  0b00000#5                  ++
+  BitVec.ofBool cntxt.pendIr ++
+  BitVec.ofBool cntxt.enIr   ++
+  BitVec.ofBool cntxt.ring
+
+
+def CsrCntxt.dec (n : SpecWord) : CsrCntxt :=
+  { ring    := n.getLsbD 0,
+    enIr    := n.getLsbD 1,
+    pendIr  := n.getLsbD 2,
+    flagsIr := n.extractLsb' 8 4,
+    ringIr  := n.getLsbD 12,
+    inIr    := n.getLsbD 13,
+    ringSc  := n.getLsbD 14,
+    inSc    := n.getLsbD 15 }
+
+
+def CsrCntxt.writeMask (extns : CsrExtns) : SpecWord :=
+  (if extns.privilege                    then 0x0001#16 else 0x0000#16) |||
+  (if extns.interrupt                    then 0x2F02#16 else 0x0000#16) |||
+  (if extns.interrupt && extns.privilege then 0x1000#16 else 0x0000#16) |||
+  (if extns.syscall && extns.privilege   then 0x4000#16 else 0x0000#16) |||
+  (if extns.syscall                      then 0x8000#16 else 0x0000#16)
+
+
+def CsrCntxt.merge (old : SpecWord) (v : SpecWord) (extns : CsrExtns) : SpecWord :=
+  let mask := CsrCntxt.writeMask extns
+  (old &&& ~~~mask) ||| (v &&& mask)
+
+
 def CsrReg.availableUnder (csr : CsrReg) (extns : CsrExtns) : Bool :=
   match csr with
   -- System call extension
   | .retsc => extns.syscall
   -- Interrupt extension
   | .retir => extns.interrupt
+  | .rscir => extns.interrupt
   -- Privilege extension
-  | .privs => extns.privilege
   | .mpucf => extns.privilege
+  -- System call extension, interrupt extension, or privilege extension
+  | .cntxt => extns.syscall || extns.interrupt || extns.privilege
   | _      => true
 
 
@@ -143,13 +201,15 @@ def CsrReg.writeMask : CsrReg -> SpecWord
   | .retsc => 0xFFFF#16
   -- Interrupt extension
   | .retir => 0xFFFF#16
+  | .rscir => 0xFFFF#16
   -- Privilege extension
-  | .privs => 0x0001#16
   | .mpucf => 0xFFFF#16
+  -- System call extension, interrupt extension, or privilege extension
+  | .cntxt => 0xFF07#16
 
 
 def CsrReg.userReadable : CsrReg -> Bool
-  | .saddr | .raddr | .flags | .privs => true
+  | .saddr | .raddr | .flags | .cntxt => true
   | _                                 => false
 
 
@@ -257,16 +317,16 @@ def CsrCause.invalidAccess (acc : AccessKind) : CsrCause :=
 def CsrCause.unmappedAddress (acc : AccessKind) : CsrCause :=
   { kind := .unmappedAddress, status := acc.enc }
 
-def CsrCause.improperReturnContext (inSyscall inInterrupt : Bool) (csr : CsrReg) : CsrCause :=
+def CsrCause.improperReturnContext (inSc inIr : Bool) (csr : CsrReg) : CsrCause :=
   { kind   := .improperReturnContext,
-    status := csr.enc ++ 0b00#2 ++ BitVec.ofBool inInterrupt ++ BitVec.ofBool inSyscall }
+    status := csr.enc ++ 0b00#2 ++ BitVec.ofBool inIr ++ BitVec.ofBool inSc }
 
 def CsrCause.conditionalContextReturn (cmp : CmpFlag) (csr : CsrReg) : CsrCause :=
   { kind := .conditionalContextReturn, status := csr.enc ++ 0b0#1 ++ cmp.enc }
 
-def CsrCause.improperSystemCall (inSyscall inInterrupt : Bool) : CsrCause :=
+def CsrCause.improperSystemCall (inSc inIr : Bool) : CsrCause :=
   { kind   := .improperSystemCall,
-    status := 0b000000#6 ++ BitVec.ofBool inInterrupt ++ BitVec.ofBool inSyscall }
+    status := 0b000000#6 ++ BitVec.ofBool inIr ++ BitVec.ofBool inSc }
 
 
 end MisaSpec
