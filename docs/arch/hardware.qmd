@@ -13,7 +13,7 @@ implementations can match.
 For architectural choices described in the previous chapter, `misa-spec` makes the following
 decisions:
 
-- `SADDR` is 16 bits, `FLAGS` is 4 bits, `PRIVS` is 1 bit, and `EXTNS` is 4 bits.
+- `SADDR` is 16 bits, `FLAGS` is 4 bits, and `EXTNS` is 4 bits.
 - By default the entire 16-bit address space is mapped and permits every kind of access, so the
   `CAUSE` Types "Unmapped address" and "Invalid access" never occur. A memory map file may narrow
   this, which is how the simulator models an implementation that provides less than all of memory.
@@ -97,9 +97,8 @@ a state file describes. Both modes of operation instead take an explicit interru
 within the current run.
 
 An assertion is applied before the listed transition is taken, which models a pin edge arriving
-during the previous transition. The masking rules of the ISA manual then apply normally, so an
-assertion which the processor cannot take is discarded rather than deferred. With no `-i` flag, the
-pin is never asserted, and no interrupt is taken for the duration of the run.
+during the previous transition. The masking rules of the ISA manual then apply normally. With no
+`-i` flag, the pin is never asserted, and no interrupt is taken for the duration of the run.
 
 ### Memory Map File
 
@@ -148,31 +147,6 @@ below to clarify the meaning of fields in-line.
 # Whether the processor is halted
 halted      : true|false
 
-# Whether the processor is in a canonical system call context
-inSyscall   : true|false
-
-# The state of the PRIVS register saved upon entering the current system call
-# context
-syscallPrivs: 0x0000-0xFFFF
-
-# Whether the processor is in a canonical interrupt context
-inInterrupt : true|false
-
-# Whether an interrupt is pending for the next clock cycle
-intPending  : true|false
-
-# The state of the RSCRATCH registers saved upon entering the current
-# interrupt context
-intRscratch : 0x0000-0xFFFF
-
-# The state of the FLAGS register saved upon entering the current interrupt
-# context
-intFlags    : 0x0000-0xFFFF
-
-# The state of the PRIVS register saved upon entering the current interrupt
-# context
-intPrivs    : 0x0000-0xFFFF
-
 # The program counter
 pc          : 0x0000-0xFFFF
 
@@ -186,8 +160,9 @@ special:
   fault : 0x0000-0xFFFF
   retsc : 0x0000-0xFFFF
   retir : 0x0000-0xFFFF
-  privs : 0x0000-0xFFFF
+  rscir : 0x0000-0xFFFF
   mpucf : 0x0000-0xFFFF
+  cntxt : 0x0000-0xFFFF
 
 # The general purpose register file
 registers:
@@ -225,9 +200,8 @@ memory: A...A==-/.../w==
 ```
 
 Be aware that a state file can be syntactically correct but *not* semantically correct. For
-instance, it is not possible for a conforming MISA processor to be in a system call context and an
-interrupt context on the same step. Running semantically incorrect state files with `misa-spec` is
-undefined behavior.
+instance, it is not possible for a conforming MISA processor to have a non-zero value in `R0`.
+Running semantically incorrect state files with `misa-spec` is undefined behavior.
 
 A state file is considered semantically correct if and only if there exists an initial memory file
 `memfile.bin`, a set of extensions `extns ...`, an interrupt schedule `ints ...`, a memory map file
@@ -328,7 +302,7 @@ always accessible through additional output ports.
 | `read_data` | 16 | Out | The contents of `read_csr_reg` from the current cycle.  |
 | `flags_data` | 4 | Out | The contents of the `FLAGS` register on the current cycle.  |
 | `extns_data` | 4 | Out | The contents of the `EXTNS` register on the current cycle.  |
-| `privs_data` | 1 | Out | The contents of the `PRIVS` register on the current cycle.  |
+| `cntxt_data` | 16 | Out | The contents of the `CNTXT` register on the current cycle.  |
 | `cause_data` | 16 | Out | The contents of the `CAUSE` register on the current cycle.  |
 | `fault_data` | 16 | Out | The contents of the `FAULT` register on the current cycle.  |
 | `mpu_caps` | 3 | Out | The User Mode permissions the memory protection unit grants at `mpu_query_addr`.  |
@@ -420,13 +394,10 @@ Memory bus interactions are described more in the next subsection.
 | `mem_request` | 1 | Out | Whether a memory transaction on `mem_addr` is being requested on the current cycle.  |
 | `cause_data` | 16 | Out | The current value of the `CAUSE` special register.  |
 | `fault_data` | 16 | Out | The current value of the `FAULT` special register.  |
+| `cntxt_data` | 16 | Out | The current value of the `CNTXT` special register.  |
 | `pc_data` | 16 | Out | The current program counter.  |
 | `boundary_data` | 1 | Out | Whether the core is at an instruction boundary on the current cycle, described below.  |
 | `state_data` | 5 | Out | The encoding of the state that the core's finite state machine is currently in.  |
-| `in_syscall_data` | 1 | Out | Whether the core is in a canonical system call context.  |
-| `in_interrupt_data` | 1 | Out | Whether the core is in a canonical interrupt context.  |
-| `int_pending_data` | 1 | Out | Whether an interrupt request has been latched but not yet taken.  |
-| `user_mode_data` | 1 | Out | Whether the core is executing in User Mode.  |
 
 : {tbl-colwidths="[25, 8, 12, 55]"}
 
@@ -612,9 +583,9 @@ from IPython.display import SVG
 SVG(wavedrom.render(str({
     "reg": [
         {"name": "core state", "bits": 5},
-        {"name": "in syscall", "bits": 1},
-        {"name": "in interrupt", "bits": 1},
-        {"name": "int pending", "bits": 1}
+        {"name": "CNTXT.InSc", "bits": 1},
+        {"name": "CNTXT.InIr", "bits": 1},
+        {"name": "CNTXT.PendIr", "bits": 1}
     ],
     "config": {"bits": 8}
 })).tostring())
@@ -661,7 +632,7 @@ SVG(wavedrom.render(str({
         {"name": "qspi state", "bits": 4},
         {"name": "device select", "bits": 2},
         {"name": "bus claim", "bits": 1},
-        {"name": "user mode", "bits": 1}
+        {"name": "CNTXT.Ring", "bits": 1}
     ],
     "config": {"bits": 8}
 })).tostring())
@@ -803,6 +774,6 @@ side effects. The trap sequence is:
 | `VECTOR_LO` | Read the low byte of the handler address. An interrupt and reset start here. |
 | `VECTOR_HI` | Read the high byte of the handler address into a buffer. |
 | `TRAP_LINK` | Record `FAULT`, `RETSC`, or `RETIR` based on the kind of trap. |
-| `TRAP_ENTER` | Clear `PRIVS.R`, save the displaced ring bit and the shadow registers (for interrupts), enter the context (for system calls and interrupts), and set the program counter from the buffer. |
+| `TRAP_ENTER` | Clear `CNTXT.Ring`, save the displaced ring bit and the shadow registers (for interrupts), enter the context (for system calls and interrupts), and set the program counter from the buffer. |
 | `TRAP_HALT_CAUSE` | Record `CAUSE` for a fault handler address which could not be read. |
 | `TRAP_HALT_FAULT` | Record `FAULT` as `0xFFFC` and halt. |

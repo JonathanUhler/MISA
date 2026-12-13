@@ -47,11 +47,12 @@ the reset handler). If the fault handler address itself cannot be read, the proc
 the interrupt handler address (under the Interrupt Extension) cannot be read when an interrupt
 occurs, the processor MUST discard the interrupt, and then handle the vector-read memory fault.
 
-A vector table read is performed in Machine Mode, because the processor sets `PRIVS.R` to 0 before
-it reads the vector. The MPU region configuration therefore MUST NOT be consulted for a vector read,
-and the only faults such a read can raise are "Unmapped address" and "Invalid access". A vector
-occupies two addresses, and the processor MUST behave as if the lower address is read first, so a
-vector whose two bytes would raise different faults reports the fault of its lower byte.
+A vector table read is performed in Machine Mode, because the processor sets `CNTXT.Ring` to 0
+before it reads the vector. The MPU region configuration therefore MUST NOT be consulted for a
+vector read, and the only faults such a read can raise are "Unmapped address" and "Invalid
+access". A vector occupies two addresses, and the processor MUST behave as if the lower address is
+read first, so a vector whose two bytes would raise different faults reports the fault of its lower
+byte.
 
 ### Recommended Memory Map
 

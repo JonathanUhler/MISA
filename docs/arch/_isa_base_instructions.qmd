@@ -480,7 +480,7 @@ Register[RS2] = Special[CSR] & 0xFF;
 Faults:
 
 - "Privileged instruction" if `RSR` is executed in User Mode under the Privilege Extension on any
-  special register other than `SADDR`, `RADDR`, `FLAGS`, and `PRIVS`.
+  special register other than `SADDR`, `RADDR`, `FLAGS`, and `CNTXT`.
 
 ### `WSR`
 **Architecture:** Core
@@ -514,7 +514,7 @@ Special[CSR] = (Register[RS1] << 0x08) | Register[RS2];
 Faults:
 
 - "Privileged instruction" if `WSR` is executed in User Mode under the Privilege Extension on any
-  special register other than `SADDR`, `RADDR`, and `FLAGS`. Note that `PRIVS` is readable but not
+  special register other than `SADDR`, `RADDR`, and `FLAGS`. Note that `CNTXT` is readable but not
   writable from User Mode.
 
 ### `JAL`
@@ -627,7 +627,7 @@ If (Check[CMP]) {
 Faults:
 
 - "Privileged instruction" if `JMP` is executed in User Mode under the Privilege Extension on any
-  special register other than `SADDR`, `RADDR`, `FLAGS`, and `PRIVS`. These are the same special
+  special register other than `SADDR`, `RADDR`, `FLAGS`, and `CNTXT`. These are the same special
   registers that `RSR` can read from User Mode. User Mode has no legitimate use for a jump to
   `RETSC` or `RETIR`, because the system call handler and the interrupt handler are both entered in
   Machine Mode. This fault takes precedence over the two control event faults below, so a `JMP` to

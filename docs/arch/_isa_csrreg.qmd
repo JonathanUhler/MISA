@@ -19,9 +19,10 @@ The special registers are encoded as follows:
 | Reserved | 0111 |
 | `RETSC` | 1000 (under System Call Extension) |
 | `RETIR` | 1001 (under Interrupt Extension) |
-| `PRIVS` | 1010 (under Privilege Extension) |
+| `RSCIR` | 1010 (under Interrupt Extension) |
 | `MPUCF` | 1011 (under Privilege Extension) |
-| Reserved | 1100 - 1111 |
+| Reserved | 1100 - 1110 |
+| `CNTXT` | 1111 (under System Call Extension, Interrupt Extension, or Privilege Extension) |
 
 Reserved special register encodings MUST NOT be emitted by an assembler. A special register which is
 marked as belonging to an architecture extension is only available when that extension is
@@ -108,13 +109,6 @@ relies on `FLAGS` SHOULD be performed immediately after the conditional comparis
 
 `FLAGS` MUST be at least 4 bits and support the following bitfields:
 
-| Flag | Bit | Meaning |
-|------|-----|----------------------------------------------------------------------|
-| `Z` | 0 | Whether the last ALU operation's output was zero.  |
-| `C` | 1 | The adder carry out bit of the last ALU operation.  |
-| `N` | 2 | Whether the last ALU operation's output was negative (MSB = 1).  |
-| `V` | 3 | Whether the last ALU operation's output overflowed (sign inversion). |
-
 ```{python}
 #| echo: false
 import wavedrom
@@ -130,6 +124,13 @@ SVG(wavedrom.render(str({
     "config": {"bits": 16}
 })).tostring())
 ```
+
+| Flag | Bit | Meaning |
+|------|-----|----------------------------------------------------------------------|
+| `Z` | 0 | Whether the last ALU operation's output was zero.  |
+| `C` | 1 | The adder carry out bit of the last ALU operation.  |
+| `N` | 2 | Whether the last ALU operation's output was negative (MSB = 1).  |
+| `V` | 3 | Whether the last ALU operation's output overflowed (sign inversion). |
 
 #### Flag Results
 
@@ -338,9 +339,9 @@ fields are:
 
 | Type | Encoding | Commentary |
 |----------------------------|----------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Improper return context | 000 | Either: `JMP ALWAYS RETSC` was executed outside of a system call context or inside of an interrupt context; `JMP ALWAYS RETIR` was executed outside of an interrupt context. The extended status is set as follows: bit 0 = in system call context, bit 1 = in interrupt context, bits 2-3 = reserved, bits 4-7 = `JMP` target CSR register index. |
+| Improper return context | 000 | Either: `JMP ALWAYS RETSC` was executed outside of a system call context or inside of an interrupt context; `JMP ALWAYS RETIR` was executed outside of an interrupt context. The extended status is set as follows: bit 0 = `CNTXT.InSc`, bit 1 = `CNTXT.InIr`, bits 2-3 = reserved, bits 4-7 = `JMP` target CSR register index. |
 | Conditional context return | 001 | `JMP` was executed with a branch target of `RETSC` or `RETIR` but a comparison other than `ALWAYS`. The extended status is set as follows: bits 0-2 = comparison type, bit 3 = reserved, bits 4-7 = `JMP` target CSR register index.  |
-| Improper system call | 010 | A system call was executed while the processor was in a system call or interrupt context. The extended status is set as follows: bit 0 = in system call context, bit 1 = in interrupt context.  |
+| Improper system call | 010 | A system call was executed while the processor was in a system call or interrupt context. The extended status is set as follows: bit 0 = `CNTXT.InSc`, bit 1 = `CNTXT.InIr`, bits 2-7 = reserved.  |
 
 : {tbl-colwidths="[20, 15, 65]"}
 
@@ -455,16 +456,18 @@ SVG(wavedrom.render(str({
 })).tostring())
 ```
 
-### `PRIVS`
+### `RSCIR`
 
-**Architecture**: Privilege Extension
+**Architecture**: Interrupt Extension
 
-Privilege is tracked and controlled using the `PRIVS` special register, which is defined as part of
-the Privilege Extension. It is a flags register with the following fields:
+Under the Interrupt Extension, `RSCIR` is a software-accessible storage location for the saved value
+of the `RSCRATCH0` and `RSCRATCH1` registers when an interrupt is taken. When an interrupt occurs,
+the processor MUST automatically save the scratch registers to `RSCIR`, and must automatically
+restore the scratch registers from `RSCIR` when returning from an interrupt.
 
-| Flag | Bit | Commentary |
-|------|-----|--------------------------------------------------------------|
-| `R` | 0 | The privilege ring bit. 0 for Machine Mode, 1 for User Mode. |
+`RSCIR` MUST be both readable and writable. This allows the interrupt handler to modify the scratch
+register state of the code to be executed after an interrupt, which can be useful for restoring a
+thread's state through interrupt-based context switching.
 
 ```{python}
 #| echo: false
@@ -472,8 +475,8 @@ import wavedrom
 from IPython.display import SVG
 SVG(wavedrom.render(str({
     "reg": [
-        {"name": "R", "bits": 1},
-        {"name": "Reserved (optional)", "bits": 15}
+        {"name": "RSCRATCH1", "bits": 8},
+        {"name": "RSCRATCH0", "bits": 8}
     ],
     "config": {"bits": 16}
 })).tostring())
@@ -518,8 +521,8 @@ low bits of `MPUCF.Base` which do not participate in this comparison are ignored
 illegal, and are retained to be read back by `RSR`. Every value of `MPUCF.Base` therefore describes
 a region, and no region extends past the page `0xFF`.
 
-The `MPUCF.Read`, `MPUCF.Write`, and `MPUCF.Exec` permission bits apply only when the processor
-is in User Mode. The MPU configuration does not add additional constraints to memory operations
+The `MPUCF.Read`, `MPUCF.Write`, and `MPUCF.Exec` permission bits apply only when the processor is
+in User Mode. The MPU configuration does not add additional constraints to memory operations
 performed in Machine Mode. If an address is not covered by any MPU region, the processor MUST assume
 no User Mode permissions are granted for any kind of memory access at that address.
 
@@ -529,3 +532,67 @@ If multiple MPU regions contain the same page(s), the permissions for the region
 Reads of `MPUCF` with `RSR` MUST return the region information and index for the last index written
 (which is `0x0000` on reset, where `MPUCF.Index` initializes to zero, along with all fields of all
 four region registers).
+
+### `CNTXT`
+
+**Architecture**: System Call Extension, Interrupt Extension, Privilege Extension
+
+The `CNTXT` special register is a bitfields registers that holds important state and context about
+architectural extensions. The fields provide diagnostic and control capabilities over certain
+extensions when they are enabled. The register is available when any of its supporting exntesions
+are enabled, and only fails to decode if all of the extensions are disabled.
+
+`CNTXT` uses the following fields:
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        {"name": "Ring", "bits": 1},
+        {"name": "EnIr", "bits": 1},
+        {"name": "PendIr", "bits": 1},
+        {"name": "Reserved", "bits": 5},
+        {"name": "FlagsIr", "bits": 4},
+        {"name": "RingIr", "bits": 1},
+        {"name": "InIr", "bits": 1},
+        {"name": "RingSc", "bits": 1},
+        {"name": "InSc", "bits": 1}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+| Field | Available Under | Meaning |
+|---------|---------|---------|
+| Ring | Privilege Extension | The current processor privilege level: 0 = Machine Mode, 1 = User Mode.  |
+| EnIr | Interrupt Extension | Whether interrupts are enabled and pending interrupts may be taken.  |
+| PendIr | Interrupt Extension | Whether an interrupt is currently pending to be taken.  |
+| FlagsIr | Interrupt Extension | The value of `FLAGS` saved upon taking an interrupt and restored upon returning from an interrupt.  |
+| RingIr | Interrupt Extension and Privilege Extension | The value of `CNTXT.Ring` saved upon taking an interrupt and restored upon returning from an interrupt.  |
+| InIr | Interrupt Extension | Whether the processor is currently in an interrupt context.  |
+| RingSc | System Call Extension and Privilege Extension | The value of `CNTXT.Ring` saved upon performing a system call and restored upon returning from a system call.  |
+| InSc | System Call Extension | Whether the processor is currently in a system call context.  |
+
+Fields for a disabled or unsupported extension MUST ignore writes and MUST read back the last value
+that was written before the extension was disabled (which would be zero if no other value was
+written after the processor was reset).
+
+If the relevant extension(s) are enabled, every field in `CNTXT` MUST be readable and writable,
+except `PendIr`, which MUST only be set by activity on the interrupt pin. `PendIr` is latching, and
+is only cleared on reset or when an interrupt is taken. Writes to `CNTXT` MUST take effect for the
+next instruction following the `WSR`. This includes enabling/disabling interrupts, changing the
+processor privilege mode, etc.
+
+Writing to fields of `CNTXT` enables useful behavior for more complex software, but software MUST be
+careful in considering all possible effects of a write. Some things to consider include:
+
+- Software MUST write `EnIr` after the processor is reset before interrupts may be taken.
+- Clearing `InIr` ends an interrupt context without returning from the interrupt, which allows a
+  pending interrupt to be taken at the next instruction boundary. This allows software to nest
+  interrupts if `CNTXT` is properly saved and restored. Setting `InIr` masks interrupts and allows
+  `RETI` to used, which restores processor state from `CNTXT` and jumps to `RETIR`. This allows
+  software to easily switch contexts using the interrupt save-and-restore system.
+- Similarly to `InIr`, clearing or setting `InSc` allows software to nest system calls or take
+  advantage of the system call save-and-restore mechanism.

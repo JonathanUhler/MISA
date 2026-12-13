@@ -42,7 +42,7 @@ PC value. A PC overflow raised by a program counter of `0xFFFF` records `0xFFFF`
 which an instruction word could not be fetched. A vector table address which cannot be read records
 the lower address of the vector.
 
-A fault MUST leave the processor state unchanged apart from `CAUSE`, `FAULT`, `PRIVS.R`, and the
+A fault MUST leave the processor state unchanged apart from `CAUSE`, `FAULT`, `CNTXT.Ring`, and the
 program counter. This applies both to a fault detected before or during the execution of an
 instruction, and to a fault detected while the processor is entering a handler, in which case the
 entry MUST be discarded along with the rest of the event that raised the fault. An interrupt whose
