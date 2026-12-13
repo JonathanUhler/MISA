@@ -112,7 +112,7 @@ def test_an_injected_seed_resumes_the_way_the_oracle_resumes_it(target: Target, 
                                    latency)
 
     single_step(f"{seed.name}: the HALT an unpatched slot holds", entry, expected, result)
-    if (seed.privs):
+    if (seed.user_mode):
         assert not expected.halted, "HALT is a privileged instruction in User Mode"
         assert expected.masked_csr("cause") == FaultKind.PRIV_INSTRUCTION
         assert expected.pc == HANDLER_BASE, "a refused HALT enters the fault handler"

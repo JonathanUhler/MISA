@@ -58,8 +58,27 @@ class CsrReg(IntEnum, shape = 4):
     FAULT = 0b0110
     RETSC = 0b1000
     RETIR = 0b1001
-    PRIVS = 0b1010
+    RSCIR = 0b1010
     MPUCF = 0b1011
+    CNTXT = 0b1111
+
+
+class CntxtField(IntEnum, shape = 16):
+    RING     = 0x0001
+    EN_IR    = 0x0002
+    PEND_IR  = 0x0004
+    FLAGS_IR = 0x0F00
+    RING_IR  = 0x1000
+    IN_IR    = 0x2000
+    RING_SC  = 0x4000
+    IN_SC    = 0x8000
+
+
+    def bit_index(self) -> int:
+        return (self & -self).bit_length() - 1
+
+
+CNTXT_IMPLEMENTED: int = 0xFF07
 
 
 class Extn(IntEnum, shape = 4):

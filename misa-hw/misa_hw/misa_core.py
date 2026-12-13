@@ -10,7 +10,9 @@ from .cmp_unit import CmpUnit
 from .csr_reg_file import CsrRegFile
 from .decoder_unit import DecoderUnit
 from .gp_reg_file import GpRegFile
-from .grammar import AccessKind, CmpFlag, CsrReg, Extn, FaultKind, GpReg, OverflowKind, Op
+from .grammar import (
+    AccessKind, CmpFlag, CntxtField, CsrReg, Extn, FaultKind, GpReg, OverflowKind, Op
+)
 from .init import CoreInit
 
 
@@ -102,10 +104,7 @@ class MisaCore(Component):
     pc_data: Out(16)
     boundary_data: Out(1)
     state_data: Out(CORE_STATE_BITS)
-    in_syscall_data: Out(1)
-    in_interrupt_data: Out(1)
-    int_pending_data: Out(1)
-    user_mode_data: Out(1)
+    cntxt_data: Out(16)
 
 
     def __init__(self, init_data: CoreInit = None, reset_extns: int = None):
@@ -188,13 +187,7 @@ class MisaCore(Component):
         # Main values (taken from misa-spec)
         self.pc: Signal = Signal(16, init = init.pc)
         self.inst: Signal = Signal(16)
-        self.in_syscall: Signal = Signal(1, init = init.in_syscall)
-        self.in_interrupt: Signal = Signal(1, init = init.in_interrupt)
-        self.int_pending: Signal = Signal(1, init = init.int_pending)
-        self.int_rscratch: Signal = Signal(16, init = init.int_rscratch)
-        self.int_flags: Signal = Signal(4, init = init.int_flags & 0x000F)
-        self.syscall_privs: Signal = Signal(1, init = init.syscall_privs & 0x0001)
-        self.int_privs: Signal = Signal(1, init = init.int_privs & 0x0001)
+        self.pend_ir: Signal = Signal(1, init = bool(init.special.cntxt & CntxtField.PEND_IR))
 
         # Intermediate values (for states in the FSM to store persistent data)
         self.cause: Signal = Signal(16)
@@ -203,8 +196,7 @@ class MisaCore(Component):
         self.data_buf: Signal = Signal(8)
         self.fetch_busy: Signal = Signal(1)
 
-        # Submodule wiring. The ALU operands and the comparison inputs are static, because the only
-        # states which consume either result are the ones which drive the register file ports.
+        # Submodule wiring
         m.d.comb += [
             self.decoder_unit.inst.eq(self.inst),
             self.decoder_unit.extns.eq(self.csr_reg_file.extns_data),
@@ -233,6 +225,8 @@ class MisaCore(Component):
         self.store_addr: Signal = Signal(16)
         self.privilege_enabled: Signal = Signal(1)
         self.user_mode: Signal = Signal(1)
+        self.in_syscall: Signal = Signal(1)
+        self.in_interrupt: Signal = Signal(1)
         self.access_kind: Signal = Signal(3)
         self.vector_read: Signal = Signal(1)
         self.access_denied: Signal = Signal(1)
@@ -261,7 +255,16 @@ class MisaCore(Component):
             ),
 
             self.privilege_enabled.eq((self.csr_reg_file.extns_data & Extn.PRIVILEGE).any()),
-            self.user_mode.eq(self.privilege_enabled & self.csr_reg_file.privs_data)
+            self.user_mode.eq(self.privilege_enabled & self.cntxt_bit(CntxtField.RING)),
+
+            self.in_syscall.eq(
+                (self.csr_reg_file.extns_data & Extn.SYSCALL).any()
+                & self.cntxt_bit(CntxtField.IN_SC)
+            ),
+            self.in_interrupt.eq(
+                (self.csr_reg_file.extns_data & Extn.INTERRUPT).any()
+                & self.cntxt_bit(CntxtField.IN_IR)
+            )
         ]
 
         self.elaborate_interrupt_sampling(m)
@@ -272,29 +275,46 @@ class MisaCore(Component):
             self.fault_data.eq(self.csr_reg_file.fault_data),
             self.pc_data.eq(self.pc),
             self.boundary_data.eq(self.boundary_passed),
-            self.in_syscall_data.eq(self.in_syscall),
-            self.in_interrupt_data.eq(self.in_interrupt),
-            self.int_pending_data.eq(self.int_pending),
-            self.user_mode_data.eq(self.user_mode)
+            self.cntxt_data.eq(
+                Cat(self.csr_reg_file.cntxt_data[0:2], self.pend_ir,
+                    self.csr_reg_file.cntxt_data[3:16])
+            )
         ]
+
+
+    def cntxt_bit(self, field: CntxtField) -> Value:
+        return self.csr_reg_file.cntxt_data[field.bit_index()]
 
 
     def elaborate_interrupt_sampling(self, m: Module) -> None:
         self.boundary_passed: Signal = Signal(1)
         self.can_interrupt: Signal = Signal(1)
+        self.take_interrupt: Signal = Signal(1)
+        self.interrupt_taken: Signal = Signal(1)
+        self.pend_ir_seen: Signal = Signal(1, init = self.pend_ir.init)
 
         int_sync: Signal = Signal(3, init = 0b111)
         int_edge: Value = int_sync[1] & ~int_sync[2]
+        interrupt_enabled: Value = (self.csr_reg_file.extns_data & Extn.INTERRUPT).any()
+        halted: Value = self.state_data == CORE_STATE_CODES[CoreState.HALTED]
 
         m.d.sync += int_sync.eq(Cat(self.interrupt, int_sync[0:2]))
-        m.d.comb += self.can_interrupt.eq(
-            (self.csr_reg_file.extns_data & Extn.INTERRUPT).any() & ~self.in_interrupt
-        )
+        m.d.comb += [
+            self.can_interrupt.eq(
+                interrupt_enabled & self.cntxt_bit(CntxtField.EN_IR)
+                & ~self.cntxt_bit(CntxtField.IN_IR)
+            ),
+            self.take_interrupt.eq(self.pend_ir & self.can_interrupt)
+        ]
 
-        with m.If(int_edge & self.can_interrupt):
-            m.d.sync += self.int_pending.eq(1)
-        with m.Elif(self.boundary_passed):
-            m.d.sync += self.int_pending.eq(0)
+        with m.If(int_edge & interrupt_enabled & ~halted):
+            m.d.sync += self.pend_ir.eq(1)
+        with m.Elif(self.interrupt_taken):
+            m.d.sync += self.pend_ir.eq(0)
+
+        with m.If(self.boundary_passed):
+            m.d.sync += self.pend_ir_seen.eq(self.pend_ir)
+        m.d.comb += self.csr_reg_file.pend_ir.eq(self.pend_ir_seen)
 
 
     def vector_addr(self, byte_sel: int) -> Value:
@@ -389,10 +409,12 @@ class MisaCore(Component):
             self.access_kind.eq(AccessKind.READ),
             self.vector_read.eq(1)
         ]
-        with m.If((self.vector_sel == VectorSelect.FAULT) & self.privilege_enabled):
+        with m.If(self.vector_sel == VectorSelect.FAULT):   
             m.d.comb += [
-                self.csr_reg_file.write_csr_reg.eq(CsrReg.PRIVS),
-                self.csr_reg_file.write_data.eq(0x0000),
+                self.csr_reg_file.write_csr_reg.eq(CsrReg.CNTXT),
+                self.csr_reg_file.write_data.eq(
+                    self.csr_reg_file.cntxt_data & (0xFFFF & ~CntxtField.RING)
+                ),
                 self.csr_reg_file.write_enable.eq(1)
             ]
         with m.If(self.access_denied):
@@ -408,7 +430,10 @@ class MisaCore(Component):
         m.d.comb += [
             self.mem_addr.eq(self.vector_addr(1)),
             self.access_kind.eq(AccessKind.READ),
-            self.vector_read.eq(1)
+            self.vector_read.eq(1),
+
+            self.gp_reg_file.read_gp_reg_a.eq(GpReg.RSCRATCH0),
+            self.gp_reg_file.read_gp_reg_b.eq(GpReg.RSCRATCH1)
         ]
         with m.If(self.access_denied):
             self.vector_fault(m)
@@ -416,6 +441,12 @@ class MisaCore(Component):
             m.d.comb += self.mem_request.eq(1)
             with m.If(self.mem_ready):
                 m.d.sync += self.inst[8:16].eq(self.mem_read_data)
+                with m.If(self.vector_sel == VectorSelect.INTERRUPT):
+                    m.d.comb += [
+                        self.csr_reg_file.write_csr_reg.eq(CsrReg.RSCIR),
+                        self.csr_reg_file.write_data.eq(self.base),
+                        self.csr_reg_file.write_enable.eq(1)
+                    ]
                 m.next = CoreState.TRAP_LINK
 
 
@@ -424,9 +455,12 @@ class MisaCore(Component):
             self.mem_addr.eq(self.pc),
             self.access_kind.eq(AccessKind.EXECUTE)
         ]
-        take_interrupt: Value = self.int_pending & self.can_interrupt
+        take_interrupt: Value = self.take_interrupt
         with m.If(take_interrupt & ~self.fetch_busy):
-            m.d.comb += self.boundary_passed.eq(1)
+            m.d.comb += [
+                self.boundary_passed.eq(1),
+                self.interrupt_taken.eq(1)
+            ]
             m.d.sync += self.vector_sel.eq(VectorSelect.INTERRUPT)
             m.next = CoreState.VECTOR_LO
         with m.Elif(self.pc == 0xFFFF):
@@ -442,6 +476,7 @@ class MisaCore(Component):
                 m.d.comb += self.boundary_passed.eq(1)
                 m.d.sync += self.fetch_busy.eq(0)
                 with m.If(take_interrupt):
+                    m.d.comb += self.interrupt_taken.eq(1)
                     m.d.sync += self.vector_sel.eq(VectorSelect.INTERRUPT)
                     m.next = CoreState.VECTOR_LO
                 with m.Else():
@@ -488,7 +523,7 @@ class MisaCore(Component):
         with m.Elif(decoder.is_syscall & (self.in_syscall | self.in_interrupt)):
             self.trap(
                 m, FaultKind.IMPROPER_SYSCALL,
-                Cat(self.in_syscall, self.in_interrupt, C(0, 6))
+                Cat(self.cntxt_bit(CntxtField.IN_SC), self.cntxt_bit(CntxtField.IN_IR), C(0, 6))
             )
         with m.Elif(is_context_return & (decoder.cmp != CmpFlag.ALWAYS)):
             self.trap(
@@ -498,7 +533,8 @@ class MisaCore(Component):
         with m.Elif(is_bad_context):
             self.trap(
                 m, FaultKind.IMPROPER_RETURN,
-                Cat(self.in_syscall, self.in_interrupt, C(0, 2), decoder.csr)
+                Cat(self.cntxt_bit(CntxtField.IN_SC), self.cntxt_bit(CntxtField.IN_IR), C(0, 2),
+                    decoder.csr)
             )
         with m.Else():
             with m.Switch(decoder.op):
@@ -730,19 +766,17 @@ class MisaCore(Component):
     def elaborate_execute_jmp_csr(self, m: Module) -> None:
         m.d.comb += self.csr_reg_file.read_csr_reg.eq(self.decoder_unit.csr)
 
+        cntxt: Value = self.csr_reg_file.cntxt_data
         with m.If(self.decoder_unit.csr == CsrReg.RETSC):
-            with m.If(self.privilege_enabled):
-                m.d.comb += [
-                    self.csr_reg_file.write_csr_reg.eq(CsrReg.PRIVS),
-                    self.csr_reg_file.write_data.eq(self.syscall_privs),
-                    self.csr_reg_file.write_enable.eq(1)
-                ]
-            m.d.sync += [
-                self.pc.eq(self.csr_reg_file.read_data),
-                self.in_syscall.eq(0)
+            m.d.comb += [
+                self.csr_reg_file.write_csr_reg.eq(CsrReg.CNTXT),
+                self.csr_reg_file.write_data.eq(Cat(cntxt[14], cntxt[1:15], C(0, 1))),
+                self.csr_reg_file.write_enable.eq(1)
             ]
+            m.d.sync += self.pc.eq(self.csr_reg_file.read_data)
             m.next = CoreState.FETCH_LO
         with m.Elif(self.decoder_unit.csr == CsrReg.RETIR):
+            m.d.sync += self.pc.eq(self.csr_reg_file.read_data)
             m.next = CoreState.EXECUTE_RETIR_HI
         with m.Elif(self.cmp_unit.true):
             m.d.sync += self.pc.eq(self.csr_reg_file.read_data)
@@ -753,34 +787,31 @@ class MisaCore(Component):
 
     def elaborate_execute_retir_hi(self, m: Module) -> None:
         m.d.comb += [
+            self.csr_reg_file.read_csr_reg.eq(CsrReg.RSCIR),
+
             self.gp_reg_file.write_gp_reg.eq(GpReg.RSCRATCH0),
-            self.gp_reg_file.write_data.eq(self.int_rscratch[8:16]),
+            self.gp_reg_file.write_data.eq(self.csr_reg_file.read_data[8:16]),
             self.gp_reg_file.write_enable.eq(1),
 
             self.csr_reg_file.write_csr_reg.eq(CsrReg.FLAGS),
-            self.csr_reg_file.write_data.eq(self.int_flags),
+            self.csr_reg_file.write_data.eq(self.csr_reg_file.cntxt_data[8:12]),
             self.csr_reg_file.write_enable.eq(1)
         ]
         m.next = CoreState.EXECUTE_RETIR_LO
 
 
     def elaborate_execute_retir_lo(self, m: Module) -> None:
+        cntxt: Value = self.csr_reg_file.cntxt_data
         m.d.comb += [
-            self.csr_reg_file.read_csr_reg.eq(CsrReg.RETIR),
+            self.csr_reg_file.read_csr_reg.eq(CsrReg.RSCIR),
 
             self.gp_reg_file.write_gp_reg.eq(GpReg.RSCRATCH1),
-            self.gp_reg_file.write_data.eq(self.int_rscratch[0:8]),
-            self.gp_reg_file.write_enable.eq(1)
-        ]
-        with m.If(self.privilege_enabled):
-            m.d.comb += [
-                self.csr_reg_file.write_csr_reg.eq(CsrReg.PRIVS),
-                self.csr_reg_file.write_data.eq(self.int_privs),
-                self.csr_reg_file.write_enable.eq(1)
-            ]
-        m.d.sync += [
-            self.pc.eq(self.csr_reg_file.read_data),
-            self.in_interrupt.eq(0)
+            self.gp_reg_file.write_data.eq(self.csr_reg_file.read_data[0:8]),
+            self.gp_reg_file.write_enable.eq(1),
+
+            self.csr_reg_file.write_csr_reg.eq(CsrReg.CNTXT),
+            self.csr_reg_file.write_data.eq(Cat(cntxt[12], cntxt[1:13], C(0, 1), cntxt[14:16])),
+            self.csr_reg_file.write_enable.eq(1)
         ]
         m.next = CoreState.FETCH_LO
 
@@ -835,28 +866,22 @@ class MisaCore(Component):
 
 
     def elaborate_trap_enter(self, m: Module) -> None:
-        with m.If(self.privilege_enabled):
-            m.d.comb += [
-                self.csr_reg_file.write_csr_reg.eq(CsrReg.PRIVS),
-                self.csr_reg_file.write_data.eq(0x0000),
-                self.csr_reg_file.write_enable.eq(1)
-            ]
+        cntxt: Value = self.csr_reg_file.cntxt_data
         with m.Switch(self.vector_sel):
             with m.Case(VectorSelect.SYSCALL):
-                m.d.sync += [
-                    self.syscall_privs.eq(self.csr_reg_file.privs_data),
-                    self.in_syscall.eq(1)
+                m.d.comb += [
+                    self.csr_reg_file.write_csr_reg.eq(CsrReg.CNTXT),
+                    self.csr_reg_file.write_data.eq(Cat(C(0, 1), cntxt[1:14], cntxt[0], C(1, 1))),
+                    self.csr_reg_file.write_enable.eq(1)
                 ]
             with m.Case(VectorSelect.INTERRUPT):
                 m.d.comb += [
-                    self.gp_reg_file.read_gp_reg_a.eq(GpReg.RSCRATCH0),
-                    self.gp_reg_file.read_gp_reg_b.eq(GpReg.RSCRATCH1)
-                ]
-                m.d.sync += [
-                    self.int_privs.eq(self.csr_reg_file.privs_data),
-                    self.int_flags.eq(self.csr_reg_file.flags_data),
-                    self.int_rscratch.eq(self.base),
-                    self.in_interrupt.eq(1)
+                    self.csr_reg_file.write_csr_reg.eq(CsrReg.CNTXT),
+                    self.csr_reg_file.write_data.eq(
+                        Cat(C(0, 1), cntxt[1:8], self.csr_reg_file.flags_data,
+                            cntxt[0], C(1, 1), cntxt[14:16])
+                    ),
+                    self.csr_reg_file.write_enable.eq(1)
                 ]
         m.d.sync += self.pc.eq(self.inst)
         m.next = CoreState.FETCH_LO

@@ -2,21 +2,22 @@ from dataclasses import dataclass, field, replace
 
 from pytest import MarkDecorator, mark, raises
 
-from misa_hw.grammar import AccessKind, CmpFlag, CsrReg, Extn, FaultKind, GpReg, Op
+from misa_hw.grammar import AccessKind, CmpFlag, CntxtField, CsrReg, Extn, FaultKind, GpReg, Op
 
 from compare import Directed, EVERYTHING, expect_fault, handler_entries, handler_index
 from generators import (
-    DEFAULT_EXTNS, HANDLER_BASE, ILLEGAL_WORD, INTERRUPT_BASE, POP_OFFSET, PUSH_OFFSET,
-    STACK_PAIR, STACK_RESET, SYSCALL_BASE, USER_MODE, USER_MODE_WORDS, directed_image
+    DEFAULT_EXTNS, HANDLER_BASE, ILLEGAL_WORD, INTERRUPTS_ENABLED, INTERRUPT_BASE, POP_OFFSET,
+    PUSH_OFFSET, STACK_PAIR, STACK_RESET, SYSCALL_BASE, USER_MODE, USER_PAGE_REGION,
+    directed_image
 )
 from memory import FixedLatency, MemMap, MemoryLatency, ZeroLatency, memmap_with
 from programs import (
-    FAULT_TAG, INTERRUPT_VECTOR, PAGE_SIZE, PROGRAM_BASE, addr_of, alu_inst, bringup_image,
-    cause_word, csr_write_words, expect_finish, flags_word, halt_inst, jal_inst, jmp_csr_inst,
-    load_inst, rrc_inst, rsr_inst, set_inst, store_inst, syscall_inst
+    INTERRUPT_VECTOR, PAGE_SIZE, PROGRAM_BASE, addr_of, alu_inst, bringup_image, cause_word,
+    csr_write_words, expect_finish, flags_word, halt_inst, jal_inst, jmp_csr_inst, load_inst,
+    rrc_inst, rsr_inst, set_inst, store_inst, syscall_inst
 )
 from spec import SpecDriver
-from state import BOUNDARY_IGNORED, MisaState
+from state import MisaState
 from target import (
     INT_PIN_FIRST, INT_PIN_LEAD, IntPulse, RunResult, Target, pin_for_step, pin_schedule
 )
@@ -32,7 +33,7 @@ HELD_CYCLES: int = 1 << 16
 
 RESET_HOLD: int = 4
 
-HALT_LINGER: int = 16
+HALT_LINGER: int = 64
 
 HANDLER_MARK: int = 0x5A
 CAUSE_MARK: int = cause_word(FaultKind.ILLEGAL, 0xA5)
@@ -57,6 +58,9 @@ READ_CAUSE_AND_HALT: tuple = (
     rsr_inst(CsrReg.CAUSE, GpReg.RU, GpReg.RV), halt_inst(GpReg.RV)
 )
 
+ENABLE_INTERRUPTS: tuple = csr_write_words(CsrReg.CNTXT, INTERRUPTS_ENABLED)
+ENABLED: int = len(ENABLE_INTERRUPTS)
+
 
 @dataclass(frozen = True)
 class PinProgram:
@@ -69,6 +73,7 @@ class PinProgram:
     blocks: dict = None
     memmap: MemMap = field(default_factory = MemMap.everything)
     extns: int = DEFAULT_EXTNS
+    enabled_at: int = ENABLED
 
 
     def image(self) -> bytes:
@@ -81,15 +86,31 @@ class PinProgram:
         return self.steps + taken * (len(self.handler) + 1) + 1
 
 
+    def lands(self, step: int) -> int:
+        return max(step, self.enabled_at)
+
+
+def enabled(name: str, purpose: str, body: tuple, steps: int, **options: object) -> PinProgram:
+    return PinProgram(name, purpose, words = ENABLE_INTERRUPTS + body, steps = ENABLED + steps,
+                      **options)
+
+
+CALIBRATION_WORDS: tuple = \
+    tuple(set_inst(GpReg.RA, value) for value in range(1, 9)) + (halt_inst(GpReg.RA),)
+
 CALIBRATION: PinProgram = PinProgram(
     "calibration", "eight identical register writes, so every instruction costs the same",
-    words = tuple(set_inst(GpReg.RA, value) for value in range(1, 9)) + (halt_inst(GpReg.RA),),
-    steps = 9
+    words = CALIBRATION_WORDS, steps = len(CALIBRATION_WORDS), enabled_at = None
 )
 
-STRAIGHT: PinProgram = PinProgram(
+COUNTING: PinProgram = enabled(
+    "counting", "the calibration program with interrupts enabled first",
+    CALIBRATION_WORDS, len(CALIBRATION_WORDS)
+)
+
+STRAIGHT: PinProgram = enabled(
     "straight", "arithmetic whose flags are live across the interrupt",
-    words = (
+    (
         set_inst(GpReg.RA, 0xFF),
         set_inst(GpReg.RB, 0x01),
         alu_inst(Op.ADD, GpReg.RC, GpReg.RA, GpReg.RB),
@@ -98,12 +119,12 @@ STRAIGHT: PinProgram = PinProgram(
         alu_inst(Op.ADC, GpReg.RF, GpReg.RA, GpReg.RB),
         halt_inst(GpReg.RC)
     ),
-    steps = 7
+    7
 )
 
-STACK: PinProgram = PinProgram(
+STACK: PinProgram = enabled(
     "stack", "a stack discipline the handler takes part in",
-    words = csr_write_words(CsrReg.SADDR, STACK_RESET) + (
+    csr_write_words(CsrReg.SADDR, STACK_RESET) + (
         set_inst(GpReg.RA, 0x11),
         store_inst(GpReg.RA, STACK_PAIR, PUSH_OFFSET),
         set_inst(GpReg.RA, 0x22),
@@ -112,63 +133,70 @@ STACK: PinProgram = PinProgram(
         load_inst(GpReg.RC, STACK_PAIR, POP_OFFSET),
         halt_inst(GpReg.RB)
     ),
-    steps = 10,
+    10,
     handler = MARKING_HANDLER
 )
 
-SYSCALL: PinProgram = PinProgram(
+SYSCALL: PinProgram = enabled(
     "syscall", "a system call, so three of its boundaries are inside another context",
-    words = (
+    (
         set_inst(GpReg.RA, 0x07),
         syscall_inst(GpReg.RA),
         set_inst(GpReg.RB, 0x08),
         halt_inst(GpReg.RB)
     ),
-    steps = 6,
+    6,
     blocks = {SYSCALL_BASE: (
         rsr_inst(CsrReg.CAUSE, GpReg.RU, GpReg.RV), jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RETSC)
     )}
 )
+SYSCALL_ENTRY: int = ENABLED + 2
 
-FAULTING: PinProgram = PinProgram(
+FAULTING: PinProgram = enabled(
     "faulting", "an instruction which faults, for the interrupt to preempt",
-    words = (set_inst(GpReg.RA, 0x5A), ILLEGAL_WORD, halt_inst(GpReg.RA)),
-    steps = 4,
+    (set_inst(GpReg.RA, 0x5A), ILLEGAL_WORD, halt_inst(GpReg.RA)),
+    4,
     blocks = {HANDLER_BASE: READ_CAUSE_AND_HALT}
 )
+FAULTING_WORD: int = ENABLED + 1
 
+USER_PROLOGUE: tuple = (
+    csr_write_words(CsrReg.MPUCF, USER_PAGE_REGION)
+    + csr_write_words(CsrReg.CNTXT, USER_MODE | INTERRUPTS_ENABLED)
+)
 USER: PinProgram = PinProgram(
     "user", "User Mode, so the entry clears the ring bit and the return restores it",
-    words = USER_MODE_WORDS + (
+    words = USER_PROLOGUE + (
         set_inst(GpReg.RA, 0x21),
         alu_inst(Op.ADD, GpReg.RB, GpReg.RA, GpReg.RA),
         syscall_inst(GpReg.RA)
     ),
-    steps = 10,
-    blocks = {SYSCALL_BASE: (halt_inst(GpReg.RA),)}
+    steps = len(USER_PROLOGUE) + 4,
+    blocks = {SYSCALL_BASE: (halt_inst(GpReg.RA),)},
+    enabled_at = len(USER_PROLOGUE)
 )
 
-SCRATCHED: PinProgram = PinProgram(
+SCRATCHED: PinProgram = enabled(
     "scratched", "non-zero scratch registers and flags for the entry to save",
-    words = (
+    (
         set_inst(GpReg.RSCRATCH0, SCRATCH_HIGH),
         set_inst(GpReg.RSCRATCH1, SCRATCH_LOW),
         alu_inst(Op.ADD, GpReg.RA, GpReg.RSCRATCH0, GpReg.RSCRATCH1),
         set_inst(GpReg.RB, 0x01),
         halt_inst(GpReg.RA)
     ),
-    steps = 5
+    5
 )
 
-BRANCHES: PinProgram = PinProgram(
+BRANCHES: PinProgram = enabled(
     "branches", "a call and return through RADDR and the scratch pair the handler clobbers",
-    words = (
+    (
         set_inst(GpReg.RSCRATCH0, SECOND_BASE >> 8),
         set_inst(GpReg.RSCRATCH1, SECOND_BASE & 0xFF),
         jal_inst(CmpFlag.ALWAYS, GpReg.RSCRATCH0, GpReg.RSCRATCH1),
         halt_inst(GpReg.RA)
     ),
-    steps = 6,
+    6,
     blocks = {SECOND_BASE: (
         set_inst(GpReg.RA, 0x77), jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RADDR)
     )}
@@ -201,6 +229,13 @@ def landing(states: list, handler: int = INTERRUPT_BASE) -> int:
     return None
 
 
+def pending_from(states: list) -> int:
+    for index, state in enumerate(states):
+        if (state.pend_ir):
+            return index
+    return None
+
+
 def landed_on(boundary_cycles: tuple, rise: int) -> int:
     seen: int = rise + INT_PIN_LEAD
     for boundary, cycle in enumerate(boundary_cycles):
@@ -209,7 +244,7 @@ def landed_on(boundary_cycles: tuple, rise: int) -> int:
     return None
 
 
-@mark.parametrize("program", PIN_PROGRAMS + (CALIBRATION,), ids = program_label)
+@mark.parametrize("program", PIN_PROGRAMS + (CALIBRATION, COUNTING), ids = program_label)
 def test_a_program_halts_in_the_steps_it_claims(directed: Directed,
                                                 program: PinProgram) -> None:
     states: list = directed.oracle(program.image(), program.memmap, steps = program.limit(0),
@@ -235,11 +270,11 @@ def test_the_first_cycle_of_a_run_cannot_produce_a_pin_edge(target: Target,
     swallowed: RunResult = calibrate(target, profile, (IntPulse(None, 0),))
     earliest: RunResult = calibrate(target, profile, (IntPulse(None, INT_PIN_FIRST),))
 
-    assert landing(swallowed.states) is None, (
+    assert pending_from(swallowed.states) is None, (
         "the synchroniser initialises to 0b111, so the first cycle of a run supplies both bits "
         "the edge detector reads and a pin asserted during it produces no edge"
     )
-    assert landing(earliest.states) == 0, (
+    assert pending_from(earliest.states) == 0, (
         "the second cycle is the earliest a pin assertion can be seen from, and it lands on the "
         "boundary the reset sequence produces, which is what pin_for_step(0) is"
     )
@@ -253,7 +288,7 @@ def test_the_window_in_which_a_pin_assertion_lands_on_a_boundary(target: Target,
     cycles: tuple = reference.boundary_cycles
 
     assert len(cycles) == CALIBRATION.steps, "one boundary per instruction, and no interrupt"
-    assert landing(reference.states) is None
+    assert pending_from(reference.states) is None
 
     anchor: int = cycles[PIN_ANCHOR]
     span: int = cycles[PIN_ANCHOR + 2] - anchor + INT_PIN_LEAD
@@ -261,10 +296,10 @@ def test_the_window_in_which_a_pin_assertion_lands_on_a_boundary(target: Target,
 
     for after in range(span):
         driven: RunResult = calibrate(target, profile, (IntPulse(PIN_ANCHOR, after),))
-        landings[after] = landing(driven.states)
+        landings[after] = pending_from(driven.states)
         assert landings[after] == landed_on(cycles, anchor + after), (
             f"a pin assertion {after} cycles after boundary {PIN_ANCHOR} (cycle {anchor + after}) "
-            f"landed on boundary {landings[after]}, where int_pending is set at the end of cycle "
+            f"set PendIr in state {landings[after]}, where PendIr is set at the end of cycle "
             f"{anchor + after + INT_PIN_LEAD} and the boundaries of this run are at {cycles}"
         )
 
@@ -306,19 +341,32 @@ def test_an_oracle_step_is_not_a_pin_schedule(target: Target) -> None:
         calibrate(target, ZeroLatency(), (3,))
 
 
+def test_a_pin_edge_with_interrupts_disabled_stays_pending(directed: Directed) -> None:
+    program: PinProgram = CALIBRATION
+    step: int = PIN_ANCHOR + 1
+    states: list = directed.run(program.image(), steps = program.limit(0), interrupts = (step,))
+
+    assert pending_from(states) == step, "the edge is latched in the state it lands on"
+    assert all(state.pend_ir for state in states[step:]), \
+        "and stays latched, since interrupts are never enabled to take it"
+    assert landing(states) is None
+    assert states[-1].halted
+
+
 @mark.parametrize("program, step", PIN_CASES, ids = program_label)
 def test_an_interrupt_arrives_at_the_boundary_the_oracle_fires_at(directed: Directed,
                                                                   program: PinProgram,
                                                                   step: int) -> None:
     states: list = directed.run(program.image(), program.memmap, steps = program.limit(),
                                 extns = program.extns, interrupts = (step,))
+    taken: int = program.lands(step)
 
-    assert landing(states) == step, (
-        f"the oracle fired at step {step} and the design took the interrupt at boundary "
-        f"{landing(states)}"
+    assert landing(states) == taken, (
+        f"the oracle fired at step {step}, which interrupts enabled from state {taken} take on "
+        f"boundary {taken}, and the design took the interrupt at boundary {landing(states)}"
     )
     assert handler_entries(states, INTERRUPT_BASE) == 1, "one pin edge is one interrupt"
-    assert states[step + 1].csrs["retir"] == states[step].pc, \
+    assert states[taken + 1].csrs["retir"] == states[taken].pc, \
         "RETIR names the instruction the interrupt preempted"
     assert states[-1].halted, (
         f"the {program.name} program did not reach a halt in {program.limit()} steps with the "
@@ -346,16 +394,16 @@ def test_every_pin_assertion_in_a_window_lands_on_its_boundary(target: Target, s
             states: list = directed.run(image, program.memmap, steps = program.limit(),
                                         extns = program.extns, interrupts = (step,),
                                         pin = (IntPulse(step - 1, after),))
-            assert landing(states) == step, (
-                f"an assertion {after} cycles after boundary {step - 1} landed on boundary "
-                f"{landing(states)} rather than {step}"
+            assert landing(states) == program.lands(step), (
+                f"an assertion {after} cycles after boundary {step - 1} was taken on boundary "
+                f"{landing(states)} rather than {program.lands(step)}"
             )
 
 
 def test_a_pin_held_for_the_rest_of_the_run_takes_one_interrupt(directed: Directed) -> None:
-    program: PinProgram = CALIBRATION
-    step: int = PIN_ANCHOR + 1
-    held: tuple = (IntPulse(PIN_ANCHOR, 0, HELD_CYCLES),)
+    program: PinProgram = COUNTING
+    step: int = ENABLED + PIN_ANCHOR + 1
+    held: tuple = (IntPulse(step - 1, 0, HELD_CYCLES),)
 
     states: list = directed.run(program.image(), steps = program.limit(), interrupts = (step,),
                                 pin = held)
@@ -373,8 +421,8 @@ def test_a_pin_held_for_the_rest_of_the_run_takes_one_interrupt(directed: Direct
 
 
 def test_two_pin_edges_in_one_run_take_two_interrupts(directed: Directed) -> None:
-    program: PinProgram = CALIBRATION
-    first: int = PIN_ANCHOR
+    program: PinProgram = COUNTING
+    first: int = ENABLED + PIN_ANCHOR
     second: int = first + len(program.handler) + 2
 
     states: list = directed.run(program.image(), steps = program.limit(taken = 2),
@@ -386,25 +434,34 @@ def test_two_pin_edges_in_one_run_take_two_interrupts(directed: Directed) -> Non
     assert states[-1].halted
 
 
-def test_a_pin_edge_during_an_interrupt_entry_is_discarded(directed: Directed) -> None:
-    program: PinProgram = STRAIGHT
-    step: int = 3
-    states: list = directed.run(program.image(), steps = program.limit(),
-                                interrupts = (step, step + 1))
+def returned_from(states: list, taken: int, handler: tuple) -> int:
+    return taken + 1 + len(handler)
 
-    assert handler_entries(states, INTERRUPT_BASE) == 1, (
-        "the second edge arrives during the vector read of the first entry, where the extension "
-        "is enabled and the interrupt context is not set yet, so int_pending latches -- and is "
-        "then thrown away at the boundary the handler starts on, because that boundary is inside "
-        "the interrupt context"
+
+def test_a_pin_edge_during_an_interrupt_entry_is_taken_after_the_return(
+        directed: Directed) -> None:
+    program: PinProgram = STRAIGHT
+    step: int = ENABLED + 3
+    states: list = directed.run(program.image(), steps = program.limit(taken = 2),
+                                interrupts = (step, step + 1))
+    returned: int = returned_from(states, step, program.handler)
+
+    assert handler_entries(states, INTERRUPT_BASE) == 2, (
+        "the second edge arrives during the entry of the first interrupt, after the entry has "
+        "consumed the first edge, so it sets CNTXT.PendIr again"
     )
-    assert states[step + 1].pc == INTERRUPT_BASE
+    assert states[step + 1].pend_ir, \
+        "it stays pending through the handler, where the interrupt context masks it"
+    assert landing(states[returned:]) == 0, \
+        "and is taken on the boundary right after the return, with no instruction between"
+    assert states[returned + 1].csrs["retir"] == addr_of(step), \
+        "RETIR names the instruction the first interrupt preempted, which has still not run"
     assert states[-1].halted
 
 
 def test_a_pin_edge_during_another_handlers_entry_is_taken(directed: Directed) -> None:
     program: PinProgram = SYSCALL
-    step: int = 2
+    step: int = SYSCALL_ENTRY
     states: list = directed.run(program.image(), steps = program.limit(), interrupts = (step,))
     entry: MisaState = states[step + 1]
 
@@ -412,59 +469,67 @@ def test_a_pin_edge_during_another_handlers_entry_is_taken(directed: Directed) -
         "the edge arrives during the system call's vector read, and a system call context does "
         "not mask interrupts, so the interrupt is taken at the boundary the handler starts on"
     )
-    assert entry.in_syscall and entry.in_interrupt, "the two contexts nest"
+    assert entry.in_sc and entry.in_ir, "the two contexts nest"
     assert entry.csrs["retir"] == SYSCALL_BASE, \
         "RETIR names the first instruction of the system call handler"
 
-    returned: MisaState = states[step + 1 + len(program.handler)]
-    assert returned.in_syscall and not returned.in_interrupt, \
+    returned: MisaState = states[returned_from(states, step, program.handler)]
+    assert returned.in_sc and not returned.in_ir, \
         "leaving the interrupt context leaves the system call context it nested inside"
     assert states[-1].halted
 
 
 def test_an_interrupt_taken_in_user_mode_returns_to_user_mode(directed: Directed) -> None:
     program: PinProgram = USER
-    step: int = len(USER_MODE_WORDS) + 1
+    step: int = len(USER_PROLOGUE) + 1
 
     states: list = directed.run(program.image(), steps = program.limit(), interrupts = (step,))
     preempted: MisaState = states[step]
     entry: MisaState = states[step + 1]
-    returned: MisaState = states[step + 1 + len(program.handler)]
+    returned: MisaState = states[returned_from(states, step, program.handler)]
 
-    assert preempted.masked_csr("privs") == USER_MODE, "the program is in User Mode by this step"
-    assert entry.masked_csr("privs") == 0x0000, \
-        "the handler is entered in Machine Mode, like every other handler"
-    assert entry.int_privs == USER_MODE, "with the ring bit saved in the interrupt's own slot"
-    assert entry.syscall_privs == 0x0000, "and not in the system call's"
-    assert returned.masked_csr("privs") == USER_MODE, "the return restores it"
+    assert preempted.ring == 1, "the program is in User Mode by this step"
+    assert entry.ring == 0, "the handler is entered in Machine Mode, like every other handler"
+    assert entry.ring_ir == 1, "with the ring bit saved in CNTXT.RingIr"
+    assert entry.ring_sc == 0, "and not in CNTXT.RingSc"
+    assert returned.ring == 1, "the return restores it"
     assert returned.pc == preempted.pc, "and goes back to the instruction it preempted"
     assert states[-1].halted
 
 
-def test_a_pin_edge_during_a_return_from_an_interrupt_is_lost(directed: Directed) -> None:
+def test_a_pin_edge_during_a_return_from_an_interrupt_is_taken_right_after_it(
+        directed: Directed) -> None:
     program: PinProgram = STRAIGHT
-    step: int = 2
+    step: int = ENABLED + 2
     returning: int = step + len(program.handler)
+    chained: int = returning + 1
 
-    states: list = directed.run(program.image(), steps = program.limit(), interrupts = (step,),
+    states: list = directed.run(program.image(), steps = program.limit(taken = 2),
+                                interrupts = (step, chained),
                                 pin = (pin_for_step(step), IntPulse(returning, 0)))
 
     assert states[returning].pc == INTERRUPT_BASE + 2 * (len(program.handler) - 1), \
         "the boundary the second assertion is anchored to is the return instruction"
-    assert handler_entries(states, INTERRUPT_BASE) == 1
+    assert handler_entries(states, INTERRUPT_BASE) == 2, (
+        "an edge during the return lands while the interrupt context still masks it, and is "
+        "taken as soon as the return unmasks"
+    )
+    assert states[chained + 1].pc == INTERRUPT_BASE
+    assert states[chained + 1].csrs["retir"] == addr_of(step)
     assert states[-1].halted
 
 
 def test_an_injected_pending_interrupt_is_taken_at_the_first_boundary(directed: Directed) -> None:
     program: PinProgram = STRAIGHT
     image: bytes = program.image()
-    state: MisaState = directed.seed(image, int_pending = True)
+    state: MisaState = directed.seed(image, cntxt = CntxtField.PEND_IR | CntxtField.EN_IR)
 
     states: list = directed.resume(state, image, steps = program.limit())
 
-    assert states[0].int_pending, "the injected state is the one which carries it"
+    assert states[0].pend_ir, "the injected state is the one which carries it"
     assert landing(states) == 0
     assert states[1].csrs["retir"] == PROGRAM_BASE
+    assert not states[1].pend_ir, "taking the interrupt consumes it"
     assert states[-1].halted
 
 
@@ -475,14 +540,16 @@ def test_an_interrupt_takes_precedence_over_a_program_counter_overflow(
         directed: Directed) -> None:
     program: PinProgram = STRAIGHT
     image: bytes = program.image()
-    overflowing: MisaState = directed.seed(image, pc = TOP_WORD)
+    overflowing: MisaState = directed.seed(image, pc = TOP_WORD, cntxt = CntxtField.EN_IR)
 
     faulted: list = directed.resume(overflowing, image, steps = program.limit())
     expect_fault(faulted, FaultKind.PC_OVERFLOW, at = TOP_WORD)
     assert landing(faulted) is None, "with no interrupt pending the fetch is what faults"
 
-    states: list = directed.resume(replace(overflowing, int_pending = True), image,
-                                   steps = program.limit())
+    pending: MisaState = replace(
+        overflowing, csrs = {**overflowing.csrs, "cntxt": CntxtField.EN_IR | CntxtField.PEND_IR}
+    )
+    states: list = directed.resume(pending, image, steps = program.limit())
     entry: MisaState = states[1]
 
     assert landing(states) == 0, "the interrupt is taken instead of the faulting fetch"
@@ -493,7 +560,7 @@ def test_an_interrupt_takes_precedence_over_a_program_counter_overflow(
         "the return goes back to 0xffff, and that is where the fault is raised"
 
 
-@mark.parametrize("step", (1, 4), ids = program_label)
+@mark.parametrize("step", (ENABLED + 1, ENABLED + 4), ids = program_label)
 def test_int_01_retir_names_the_preempted_instruction(directed: Directed, step: int) -> None:
     program: PinProgram = STRAIGHT
     states: list = directed.run(program.image(), steps = program.limit(), interrupts = (step,))
@@ -507,19 +574,25 @@ def test_int_01_retir_names_the_preempted_instruction(directed: Directed, step: 
         "and not the instruction which completed before it"
 
 
-def test_int_07_a_pin_edge_inside_an_interrupt_context_is_discarded(directed: Directed) -> None:
+def test_int_07_a_pin_edge_inside_an_interrupt_context_is_taken_after_the_return(
+        directed: Directed) -> None:
     program: PinProgram = STRAIGHT
-    step: int = 2
+    step: int = ENABLED + 2
     inside: int = step + 1
+    returned: int = returned_from([], step, program.handler)
 
-    states: list = directed.run(program.image(), steps = program.limit(), interrupts = (step,),
+    states: list = directed.run(program.image(), steps = program.limit(taken = 2),
+                                interrupts = (step, inside + 1),
                                 pin = (pin_for_step(step), IntPulse(inside, 0)))
 
     assert states[inside].pc == INTERRUPT_BASE, "the second assertion is made inside the handler"
-    assert handler_entries(states, INTERRUPT_BASE) == 1, (
-        "an edge raised while the processor is in an interrupt context is discarded rather than "
-        "deferred, so no second interrupt is taken after the return"
+    assert states[inside + 1].pend_ir and states[inside + 1].in_ir, \
+        "the edge latches while the interrupt context masks it"
+    assert handler_entries(states, INTERRUPT_BASE) == 2, (
+        "an edge raised while the processor is in an interrupt context is deferred rather than "
+        "discarded, so a second interrupt is taken after the return"
     )
+    assert landing(states[returned:]) == 0, "and it is taken right after the return"
     assert states[-1].halted
 
 
@@ -527,30 +600,31 @@ def test_int_07_a_pin_edge_inside_an_interrupt_context_is_discarded(directed: Di
 def test_int_08_a_pin_edge_with_the_extension_disabled_is_discarded(directed: Directed,
                                                                     cycles: int) -> None:
     program: PinProgram = replace(STRAIGHT, extns = NO_INTERRUPT)
-    step: int = 3
+    step: int = ENABLED + 3
 
     states: list = directed.run(program.image(), steps = program.limit(0),
                                 extns = program.extns, interrupts = (step,),
                                 pin = (replace(pin_for_step(step), cycles = cycles),))
 
-    assert handler_entries(states, INTERRUPT_BASE) == 0, \
-        "with the Interrupt Extension disabled there is nothing for the pin to do"
+    assert not any(state.pend_ir for state in states), \
+        "with the Interrupt Extension disabled the pin edge is not even latched"
+    assert handler_entries(states, INTERRUPT_BASE) == 0
     assert len(states) - 1 == program.steps, "the program ran to its end untouched"
     assert states[-1].halted
 
 
-ENABLE_WORDS: tuple = csr_write_words(CsrReg.EXTNS, Extn.DYNAMICHW | Extn.INTERRUPT)
+ENABLE_EXTENSION_WORDS: tuple = csr_write_words(CsrReg.EXTNS, Extn.DYNAMICHW | Extn.INTERRUPT)
 
 
 @mark.parametrize("cycles", (1, HELD_CYCLES), ids = ("pulse", "held"))
 def test_int_08_an_edge_lost_while_disabled_is_not_revived_by_enabling_the_extension(
         directed: Directed, cycles: int) -> None:
     program: PinProgram = PinProgram(
-        "enabling", "a program which turns the Interrupt Extension on after the pin has fired",
-        words = (set_inst(GpReg.RA, 0x01),) + ENABLE_WORDS + (
+        "enabling", "a program which turns interrupts on after the pin has fired",
+        words = (set_inst(GpReg.RA, 0x01),) + ENABLE_EXTENSION_WORDS + ENABLE_INTERRUPTS + (
             set_inst(GpReg.RB, 0x02), set_inst(GpReg.RC, 0x03), halt_inst(GpReg.RA)
         ),
-        steps = 7,
+        steps = 10,
         extns = Extn.DYNAMICHW
     )
 
@@ -560,14 +634,19 @@ def test_int_08_an_edge_lost_while_disabled_is_not_revived_by_enabling_the_exten
 
     assert states[4].masked_csr("extns") == (Extn.DYNAMICHW | Extn.INTERRUPT), \
         "the program does enable the extension, four instructions in"
-    assert handler_entries(states, INTERRUPT_BASE) == 0, (
+    assert states[7].en_ir, "and then interrupts, three instructions later"
+    assert not any(state.pend_ir for state in states), (
         "the edge was lost while the extension was disabled and enabling it does not bring the "
         "interrupt back; no interrupt is taken until the pin is next asserted"
     )
+    assert handler_entries(states, INTERRUPT_BASE) == 0
     assert states[-1].halted
 
 
-@mark.parametrize("after", (0, 4, 8), ids = lambda after: f"after{after}")
+LATE_AFTER_HALT: tuple = (24, 40)
+
+
+@mark.parametrize("after", LATE_AFTER_HALT, ids = lambda after: f"after{after}")
 def test_int_09_a_pin_edge_after_a_halt_does_nothing(directed: Directed, after: int) -> None:
     program: PinProgram = STRAIGHT
     image: bytes = program.image()
@@ -578,21 +657,36 @@ def test_int_09_a_pin_edge_after_a_halt_does_nothing(directed: Directed, after: 
     expected: MisaState = directed.oracle(image, steps = program.limit(0))[-1]
 
     assert result.states[-1].halted
-    assert result.states[-1].int_pending, (
-        "the edge did arrive and latched: what the test is about is that a halted processor does "
-        "nothing with it"
-    )
+    assert not result.states[-1].pend_ir, "a halted processor does not latch a pin edge"
     assert landing(result.states) is None
     assert INTERRUPT_VECTOR not in result.bfm.addresses_touched(), \
         "a halted processor does not read the interrupt vector"
-    assert not expected.diff(result.states[-1], ignore = BOUNDARY_IGNORED), \
+    assert not expected.diff(result.states[-1]), \
         "and the state it halted in is the one it would have halted in with the pin idle"
+
+
+def test_an_edge_during_the_halting_instruction_latches_in_the_design_only(
+        directed: Directed) -> None:
+    program: PinProgram = STRAIGHT
+    image: bytes = program.image()
+    halting: int = program.steps - 1
+
+    result: RunResult = directed.journal(image, steps = program.limit(0),
+                                         pin = (IntPulse(halting, 0),), linger = HALT_LINGER)
+    expected: MisaState = directed.oracle(image, steps = program.limit(0))[-1]
+    final: MisaState = result.states[-1]
+
+    assert final.halted and final.pend_ir
+    assert landing(result.states) is None
+    assert INTERRUPT_VECTOR not in result.bfm.addresses_touched()
+    assert expected.diff(replace(final, csrs = {**final.csrs, "cntxt": expected.csrs["cntxt"]})) \
+        == [], "PendIr is the only difference from the state the oracle halts in"
 
 
 def test_int_10_an_instruction_which_would_fault_is_preempted_and_faults_after_the_return(
         directed: Directed) -> None:
     program: PinProgram = FAULTING
-    step: int = 1
+    step: int = FAULTING_WORD
 
     states: list = directed.run(program.image(), program.memmap, steps = program.limit(),
                                 interrupts = (step,))
@@ -610,18 +704,18 @@ def test_int_10_an_instruction_which_would_fault_is_preempted_and_faults_after_t
 
 
 def test_int_11_an_interrupt_does_not_change_the_cause_register(directed: Directed) -> None:
-    program: PinProgram = PinProgram(
+    program: PinProgram = enabled(
         "marked", "a program which leaves a recognisable CAUSE for the interrupt to not disturb",
-        words = csr_write_words(CsrReg.CAUSE, CAUSE_MARK) + (
+        csr_write_words(CsrReg.CAUSE, CAUSE_MARK) + (
             set_inst(GpReg.RA, 0x01), set_inst(GpReg.RB, 0x02), halt_inst(GpReg.RA)
         ),
-        steps = 6
+        6
     )
-    step: int = 4
+    step: int = ENABLED + 4
 
     states: list = directed.run(program.image(), steps = program.limit(), interrupts = (step,))
     entry: MisaState = states[step + 1]
-    returned: MisaState = states[step + 1 + len(program.handler)]
+    returned: MisaState = states[returned_from(states, step, program.handler)]
 
     assert states[step].masked_csr("cause") == CAUSE_MARK, "the program wrote it"
     assert entry.masked_csr("cause") == CAUSE_MARK, (
@@ -649,24 +743,29 @@ def test_vec_05_an_unreadable_interrupt_vector_discards_the_entry(directed: Dire
         (INTERRUPT_VECTOR, INTERRUPT_VECTOR, low),
         (INTERRUPT_VECTOR + 1, INTERRUPT_VECTOR + 1, high)
     ))
-    step: int = 3
+    step: int = ENABLED + 3
 
     states: list = directed.run(program.image(), memmap, steps = program.limit(),
                                 interrupts = (step,))
     preempted: MisaState = states[step]
     entry: MisaState = expect_fault(states, kind, AccessKind.READ, at = INTERRUPT_VECTOR)
 
-    assert preempted.int_rscratch == 0x0000, "nothing has been saved before the interrupt"
+    assert preempted.csrs["rscir"] == 0x0000, "nothing has been saved before the interrupt"
+    assert preempted.pend_ir, "the interrupt is pending at the boundary it is taken on"
     assert (preempted.gp_regs[GpReg.RSCRATCH0] == SCRATCH_HIGH) \
         and (preempted.gp_regs[GpReg.RSCRATCH1] == SCRATCH_LOW) \
         and (preempted.masked_csr("flags") == SCRATCH_FLAGS), \
         "and the program has put something in the registers the entry would have saved"
 
     assert handler_entries(states, INTERRUPT_BASE) == 0, "the interrupt is discarded"
+    assert not entry.pend_ir, (
+        "discarding it clears CNTXT.PendIr, so the fault handler is not preempted by the same "
+        "interrupt over and over"
+    )
     assert entry.csrs["retir"] == 0x0000, \
         "the entry is discarded along with the rest of the event that raised the fault"
-    assert not entry.in_interrupt, "the discarded entry must not leave an interrupt context"
-    assert (entry.int_rscratch == 0x0000) and (entry.int_flags == 0x0000), \
+    assert not entry.in_ir, "the discarded entry must not leave an interrupt context"
+    assert (entry.csrs["rscir"] == 0x0000) and (entry.flags_ir == 0x0), \
         "and the saved RSCRATCH and FLAGS are never written"
     assert (entry.gp_regs[GpReg.RSCRATCH0] == SCRATCH_HIGH) \
         and (entry.gp_regs[GpReg.RSCRATCH1] == SCRATCH_LOW), \
@@ -681,7 +780,7 @@ def test_rst_04_pin_activity_before_reset_is_discarded(directed: Directed) -> No
     states: list = directed.run(program.image(), steps = program.limit(0),
                                 pin = (IntPulse(None, 0, HELD_CYCLES),))
 
-    assert landing(states) is None, (
+    assert pending_from(states) is None, (
         "a pin which is already active when the processor leaves reset produces no edge, because "
         "the synchroniser initialises to the active level; any activity before reset is discarded"
     )
@@ -689,21 +788,35 @@ def test_rst_04_pin_activity_before_reset_is_discarded(directed: Directed) -> No
     assert states[-1].halted
 
 
-def test_rst_04_an_interrupt_is_taken_when_the_pin_is_next_asserted(directed: Directed) -> None:
+def test_rst_04_an_interrupt_is_pending_once_the_pin_is_next_asserted(directed: Directed) -> None:
     program: PinProgram = CALIBRATION
     step: int = PIN_ANCHOR + 1
     released: tuple = (IntPulse(None, 0, RESET_HOLD), pin_for_step(step))
 
-    states: list = directed.run(program.image(), steps = program.limit(), interrupts = (step,),
+    states: list = directed.run(program.image(), steps = program.limit(0), interrupts = (step,),
                                 pin = released)
-    result: RunResult = directed.journal(program.image(), steps = program.limit(), pin = released)
+    result: RunResult = directed.journal(program.image(), steps = program.limit(0),
+                                         pin = released)
     held, asserted = result.pin.windows
 
     assert held[1] < asserted[0], (
         "the pin falls after reset and is asserted again later, which is the edge the manual "
-        "requires an interrupt to be taken on"
+        "requires to be latched"
     )
-    assert landing(states) == step
+    assert pending_from(states) == step
+    assert states[-1].halted
+
+
+def test_rst_04_an_edge_before_interrupts_are_enabled_is_taken_once_they_are(
+        directed: Directed) -> None:
+    program: PinProgram = STRAIGHT
+    states: list = directed.run(program.image(), steps = program.limit(), interrupts = (0,))
+
+    assert all(state.pend_ir and not state.en_ir for state in states[:ENABLED]), \
+        "the edge after reset latches while interrupts are still disabled"
+    assert landing(states) == ENABLED, \
+        "and the interrupt is taken on the boundary right after the write which enables them"
+    assert states[ENABLED + 1].csrs["retir"] == addr_of(ENABLED)
     assert handler_entries(states, INTERRUPT_BASE) == 1
     assert states[-1].halted
 
@@ -712,15 +825,8 @@ INTTEST: str = "inttest"
 INTTEST_LIMIT: int = 1000
 INTTEST_EXTNS: int = Extn.INTERRUPT
 
-INTTEST_EARLY: tuple = (0, 1, 2)
-INTTEST_ERASED: tuple = (3, 4, 5)
-INTTEST_SEEN: tuple = (6, 7, 20, 40)
-
-INTTEST_WINDOWS: tuple = (
-    tuple((step, None) for step in INTTEST_EARLY)
-    + tuple((step, "INTTEST_NO_INTERRUPT") for step in INTTEST_ERASED)
-    + tuple((step, "INTTEST_SUCCESS") for step in INTTEST_SEEN)
-)
+INTTEST_ENABLED: int = 9
+INTTEST_STEPS: tuple = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 20, 40)
 
 
 def inttest_handler() -> int:
@@ -728,25 +834,23 @@ def inttest_handler() -> int:
     return image[INTERRUPT_VECTOR] | (image[INTERRUPT_VECTOR + 1] << 8)
 
 
-@mark.parametrize("step, expected", INTTEST_WINDOWS, ids = program_label)
+@mark.parametrize("step", INTTEST_STEPS, ids = program_label)
 def test_inttest_reports_what_the_pin_gave_it(directed: Directed, bringup_memmap: MemMap,
-                                              codes: dict, step: int, expected: str) -> None:
-    code: int = (codes[FAULT_TAG] | FaultKind.ADDR_OVERFLOW) if (expected is None) \
-        else codes[expected]
+                                              codes: dict, step: int) -> None:
     result: RunResult = directed.journal(bringup_image(INTTEST), bringup_memmap,
                                          steps = INTTEST_LIMIT, extns = INTTEST_EXTNS,
                                          pin = pin_schedule((step,)))
 
-    expect_finish(INTTEST, code, result.states, codes)
+    expect_finish(INTTEST, codes["INTTEST_SUCCESS"], result.states, codes)
 
 
-@mark.parametrize("step", INTTEST_SEEN, ids = program_label)
+@mark.parametrize("step", INTTEST_STEPS, ids = program_label)
 def test_inttest_runs_in_lockstep_with_the_pin_driven(directed: Directed, bringup_memmap: MemMap,
                                                       step: int) -> None:
     handler: int = inttest_handler()
     states: list = directed.run(bringup_image(INTTEST), bringup_memmap, steps = INTTEST_LIMIT,
                                 extns = INTTEST_EXTNS, interrupts = (step,))
 
-    assert landing(states, handler) == step
+    assert landing(states, handler) == max(step, INTTEST_ENABLED)
     assert handler_entries(states, handler) == 1
     assert states[-1].halted

@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field, replace
 from random import Random
 
-from misa_hw.grammar import CmpFlag, CsrReg, Extn, GpReg, Op
+from misa_hw.grammar import CmpFlag, CntxtField, CsrReg, Extn, GpReg, Op
 
 from memory import (
     CAPS_EXECUTE, CAPS_READ, CAPS_RWX, CAPS_WRITE, MEMORY_SIZE, MemMap, MemRegion
@@ -48,7 +48,10 @@ STACK_MIDDLE: int = 0x8000
 STACK_TOP: int = 0xFFFF
 
 ALL_FLAGS: int = 0x000F
-USER_MODE: int = 0x0001
+# Whole CNTXT values. Writing one replaces every CNTXT field, so each is for a state with no context
+# to preserve.
+USER_MODE: int = CntxtField.RING
+INTERRUPTS_ENABLED: int = CntxtField.EN_IR
 
 PERMISSIVE_REGIONS: tuple = (
     mpu_region(0x00, 7, 0, CAPS_RWX), mpu_region(0x80, 7, 1, CAPS_RWX)
@@ -61,7 +64,7 @@ PROGRAM_PAGE: int = PROGRAM_BASE >> 8
 USER_PAGE_REGION: int = mpu_region(PROGRAM_PAGE, 0, 0, CAPS_RWX)
 
 USER_MODE_WORDS: tuple = (
-    csr_write_words(CsrReg.MPUCF, USER_PAGE_REGION) + csr_write_words(CsrReg.PRIVS, USER_MODE)
+    csr_write_words(CsrReg.MPUCF, USER_PAGE_REGION) + csr_write_words(CsrReg.CNTXT, USER_MODE)
 )
 
 ILLEGAL_WORD: int = rrc_inst(GpReg.RB, GpReg.RA, reserved = 0x1)
@@ -75,11 +78,16 @@ class Seed:
     registers: tuple = field(default = GP_RESET)
     saddr: int = field(default = 0x0000)
     flags: int = field(default = 0x0000)
-    privs: int = field(default = 0x0000)
+    cntxt: int = field(default = 0x0000)
     mpu: tuple = field(default = ())
     syscall: bool = field(default = False)
     interrupt: bool = field(default = False)
     requires: int = field(default = 0x0)
+
+
+    @property
+    def user_mode(self) -> bool:
+        return bool(self.cntxt & CntxtField.RING)
 
 
     def prologue(self) -> tuple:
@@ -90,8 +98,8 @@ class Seed:
             words += csr_write_words(CsrReg.SADDR, self.saddr)
         if (self.flags != 0x0000):
             words += csr_write_words(CsrReg.FLAGS, self.flags)
-        if (self.privs != 0x0000):
-            words += csr_write_words(CsrReg.PRIVS, self.privs)
+        if (self.cntxt != 0x0000):
+            words += csr_write_words(CsrReg.CNTXT, self.cntxt)
         if (self.registers != GP_RESET):
             words += [set_inst(slot, self.registers[slot - 1])
                       for slot in range(1, len(GP_REG_NAMES))]
@@ -111,17 +119,17 @@ SEEDS: tuple = (
     Seed("S4", "register pairs and a stack at the top of memory",
          registers = S4_REGISTERS, saddr = STACK_TOP),
     Seed("S5", "User Mode with an MPU which grants everything",
-         registers = S1_REGISTERS, saddr = STACK_MIDDLE, privs = USER_MODE,
+         registers = S1_REGISTERS, saddr = STACK_MIDDLE, cntxt = USER_MODE,
          mpu = PERMISSIVE_REGIONS, requires = Extn.PRIVILEGE),
     Seed("S6", "User Mode with an MPU which grants instruction fetch and nothing else",
-         registers = S1_REGISTERS, saddr = STACK_MIDDLE, privs = USER_MODE,
+         registers = S1_REGISTERS, saddr = STACK_MIDDLE, cntxt = USER_MODE,
          mpu = RESTRICTIVE_REGIONS, requires = Extn.PRIVILEGE),
     Seed("S7", "inside a system call context",
          registers = S1_REGISTERS, saddr = STACK_MIDDLE, syscall = True,
          requires = Extn.SYSCALL),
     Seed("S8", "inside an interrupt context",
-         registers = S1_REGISTERS, saddr = STACK_MIDDLE, interrupt = True,
-         requires = Extn.INTERRUPT)
+         registers = S1_REGISTERS, saddr = STACK_MIDDLE, cntxt = INTERRUPTS_ENABLED,
+         interrupt = True, requires = Extn.INTERRUPT)
 )
 
 
@@ -170,16 +178,18 @@ def seed_problems(program: SeedProgram, state: MisaState) -> list:
 
     check("pc", program.slot, state.pc)
     check("halted", False, state.halted)
-    check("in_syscall", seed.syscall, state.in_syscall)
-    check("in_interrupt", seed.interrupt, state.in_interrupt)
-    check("int_pending", False, state.int_pending)
+    check("cntxt.InSc", int(seed.syscall), state.cntxt_field(CntxtField.IN_SC))
+    check("cntxt.InIr", int(seed.interrupt), state.cntxt_field(CntxtField.IN_IR))
+    check("cntxt.PendIr", 0, state.cntxt_field(CntxtField.PEND_IR))
+    check("cntxt.EnIr", int(bool(seed.cntxt & CntxtField.EN_IR)),
+          state.cntxt_field(CntxtField.EN_IR))
 
     for slot in range(1, len(GP_REG_NAMES)):
         check(GP_REG_NAMES[slot], seed.registers[slot - 1], state.gp_regs[slot])
 
     check("saddr", seed.saddr, state.csrs["saddr"])
     check("flags", seed.flags, state.masked_csr("flags"))
-    check("privs", seed.privs, state.masked_csr("privs"))
+    check("cntxt.Ring", int(seed.user_mode), state.cntxt_field(CntxtField.RING))
     check("fault", 0x0000, state.csrs["fault"])
     check("cause", HALT_CAUSE if (seed.syscall) else 0x0000, state.masked_csr("cause"))
 
@@ -189,13 +199,12 @@ def seed_problems(program: SeedProgram, state: MisaState) -> list:
 
     if (seed.syscall):
         check("retsc", program.slot, state.csrs["retsc"])
-        check("syscall_privs", seed.privs, state.syscall_privs)
+        check("cntxt.RingSc", int(seed.user_mode), state.cntxt_field(CntxtField.RING_SC))
     if (seed.interrupt):
         check("retir", program.slot, state.csrs["retir"])
-        check("int_rscratch", (seed.registers[-2] << 8) | seed.registers[-1],
-              state.int_rscratch)
-        check("int_flags", seed.flags, state.int_flags)
-        check("int_privs", seed.privs, state.int_privs)
+        check("rscir", (seed.registers[-2] << 8) | seed.registers[-1], state.csrs["rscir"])
+        check("cntxt.FlagsIr", seed.flags, state.cntxt_field(CntxtField.FLAGS_IR))
+        check("cntxt.RingIr", int(seed.user_mode), state.cntxt_field(CntxtField.RING_IR))
 
     return problems
 
@@ -548,7 +557,7 @@ class Knobs:
         if (self.user_mode) and (not (self.extns & Extn.PRIVILEGE)):
             raise ValueError(
                 f"the {self.name} profile asks for User Mode with the Privilege Extension "
-                f"disabled, where WSR PRIVS is an illegal instruction and no program can enter it"
+                f"disabled, where WSR CNTXT cannot set the ring bit and no program can enter it"
             )
         if (self.syscalls) and (not (self.extns & Extn.SYSCALL)):
             raise ValueError(
@@ -820,7 +829,7 @@ class _Weighted:
         if (self.knobs.user_mode):
             for region in USER_REGIONS:
                 words += csr_write_words(CsrReg.MPUCF, region)
-            words += csr_write_words(CsrReg.PRIVS, USER_MODE)
+            words += csr_write_words(CsrReg.CNTXT, USER_MODE)
         return tuple(words)
 
 

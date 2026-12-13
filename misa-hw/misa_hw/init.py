@@ -36,7 +36,8 @@ class CsrRegInit:
     fault: int = field(default = 0x0000)
     retsc: int = field(default = 0x0000)
     retir: int = field(default = 0x0000)
-    privs: int = field(default = 0x0000)
+    rscir: int = field(default = 0x0000)
+    cntxt: int = field(default = 0x0000)
 
 
 @dataclass
@@ -45,11 +46,4 @@ class CoreInit:
     special: CsrRegInit  = field(default_factory = CsrRegInit)
     mpu: MpuInit         = field(default_factory = MpuInit)
     pc: int              = field(default = 0x0000)
-    in_syscall: bool     = field(default = False)
-    in_interrupt: bool   = field(default = False)
-    int_pending: bool    = field(default = False)
-    int_rscratch: int    = field(default = 0x0000)
-    int_flags: int       = field(default = 0x0000)
-    syscall_privs: int   = field(default = 0x0000)
-    int_privs: int       = field(default = 0x0000)
     halted: bool         = field(default = False)

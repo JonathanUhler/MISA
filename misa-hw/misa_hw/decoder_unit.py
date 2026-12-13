@@ -49,10 +49,14 @@ class DecoderUnit(Component):
                 m.d.comb += csr_available.eq(1)
             with m.Case(CsrReg.RETSC):
                 m.d.comb += csr_available.eq((self.extns & Extn.SYSCALL).any())
-            with m.Case(CsrReg.RETIR):
+            with m.Case(CsrReg.RETIR, CsrReg.RSCIR):
                 m.d.comb += csr_available.eq((self.extns & Extn.INTERRUPT).any())
-            with m.Case(CsrReg.PRIVS, CsrReg.MPUCF):
+            with m.Case(CsrReg.MPUCF):
                 m.d.comb += csr_available.eq((self.extns & Extn.PRIVILEGE).any())
+            with m.Case(CsrReg.CNTXT):
+                m.d.comb += csr_available.eq(
+                    (self.extns & (Extn.SYSCALL | Extn.INTERRUPT | Extn.PRIVILEGE)).any()
+                )
             with m.Default():
                 m.d.comb += csr_available.eq(0)
 
@@ -62,7 +66,7 @@ class DecoderUnit(Component):
                     self.csr_user_readable.eq(1),
                     self.csr_user_writable.eq(1)
                 ]
-            with m.Case(CsrReg.PRIVS):
+            with m.Case(CsrReg.CNTXT):
                 m.d.comb += self.csr_user_readable.eq(1)
 
         is_illegal_halt_resv: Value = (self.op == Op.HALT) & (self.inst[8:15] != 0)

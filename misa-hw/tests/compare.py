@@ -7,7 +7,7 @@ from generators import DEFAULT_EXTNS, HANDLER_BASE
 from memory import MemMap, MemoryLatency
 from programs import PROGRAM_BASE, cause_kind, cause_reason, cause_status, cause_type, cause_word
 from spec import SpecDriver
-from state import BOUNDARY_IGNORED, MisaState
+from state import MisaState
 from target import RunResult, Target, pin_schedule
 
 
@@ -66,7 +66,7 @@ def check_count(design: RunResult, states: int, steps: int) -> None:
 
 
 def steps_from(label: str, entry: MisaState, expected: MisaState, design: RunResult,
-               steps: int = 1, ignore: tuple = BOUNDARY_IGNORED) -> None:
+               steps: int = 1, ignore: tuple = ()) -> None:
     owed: int = steps + 1
     if (len(design.states) != owed) and (not (expected.halted and design.halted)):
         raise DivergenceError(
@@ -92,7 +92,7 @@ def steps_from(label: str, entry: MisaState, expected: MisaState, design: RunRes
 
 
 def single_step(label: str, entry: MisaState, expected: MisaState, design: RunResult,
-                ignore: tuple = BOUNDARY_IGNORED) -> None:
+                ignore: tuple = ()) -> None:
     steps_from(label, entry, expected, design, steps = 1, ignore = ignore)
 
 
@@ -114,7 +114,7 @@ def interrupt_arguments(interrupts: tuple, pin: tuple) -> tuple:
 def lockstep(target: Target, spec: SpecDriver, image: bytes, memmap: MemMap,
              init: CoreInit = None, state: MisaState = None, steps: int = None,
              extns: int = None, latency: MemoryLatency = None,
-             ignore: tuple = BOUNDARY_IGNORED, interrupts: tuple = (),
+             ignore: tuple = (), interrupts: tuple = (),
              pin: tuple = None) -> list:
     check_reset_arguments(init, state, extns)
     driven: tuple = interrupt_arguments(interrupts, pin)
@@ -148,7 +148,7 @@ def lockstep(target: Target, spec: SpecDriver, image: bytes, memmap: MemMap,
 def final(target: Target, spec: SpecDriver, image: bytes, memmap: MemMap,
           init: CoreInit = None, state: MisaState = None, steps: int = None,
           extns: int = None, latency: MemoryLatency = None,
-          ignore: tuple = BOUNDARY_IGNORED, interrupts: tuple = (),
+          ignore: tuple = (), interrupts: tuple = (),
           pin: tuple = None) -> MisaState:
     check_reset_arguments(init, state, extns)
     driven: tuple = interrupt_arguments(interrupts, pin)
@@ -193,7 +193,7 @@ def final(target: Target, spec: SpecDriver, image: bytes, memmap: MemMap,
 def compared(mode: str, target: Target, spec: SpecDriver, image: bytes, memmap: MemMap,
              init: CoreInit = None, state: MisaState = None, steps: int = None,
              extns: int = None, latency: MemoryLatency = None,
-             ignore: tuple = BOUNDARY_IGNORED, interrupts: tuple = (),
+             ignore: tuple = (), interrupts: tuple = (),
              pin: tuple = None) -> list:
     if (mode not in COMPARISONS):
         raise ValueError(f"'{mode}' is not a comparison mode; use one of {sorted(COMPARISONS)}")
@@ -298,11 +298,14 @@ class Directed:
 
 
     def seed(self, image: bytes, memmap: MemMap = EVERYTHING, extns: int = DEFAULT_EXTNS,
-             csrs: dict = None, regs: dict = None, **changes: object) -> MisaState:
+             csrs: dict = None, regs: dict = None, cntxt: int = None,
+             **changes: object) -> MisaState:
         state: MisaState = MisaState.from_spec_text(
             self.spec.state_file_text(image, memmap, extns)
         )[0]
 
+        if (cntxt is not None):
+            csrs = {**(csrs or {}), "cntxt": cntxt}
         if (csrs):
             changes["csrs"] = {**state.csrs, **csrs}
         if (regs):

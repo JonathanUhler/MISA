@@ -1,7 +1,7 @@
 import base64
 from dataclasses import dataclass, replace
 
-from misa_hw.grammar import CsrReg, Extn
+from misa_hw.grammar import CNTXT_IMPLEMENTED, CntxtField, CsrReg, Extn
 from misa_hw.init import CoreInit, CsrRegInit, GpRegInit, MpuInit
 
 from memory import MEMORY_SIZE, MemMap
@@ -12,8 +12,9 @@ GP_REG_NAMES: tuple = (
     "rv", "rw", "rx", "ry", "rz", "rt", "rscratch0", "rscratch1"
 )
 CSR_REG_NAMES: tuple = (
-    "saddr", "raddr", "flags", "cause", "extns", "fault", "retsc", "retir", "privs"
+    "saddr", "raddr", "flags", "cause", "extns", "fault", "retsc", "retir", "rscir", "cntxt"
 )
+SPEC_SPECIAL_ORDER: tuple = CSR_REG_NAMES[:-1] + ("mpucf", CSR_REG_NAMES[-1])
 CSR_WRITE_MASKS: dict = {
     "saddr": 0xFFFF,
     "raddr": 0xFFFF,
@@ -23,27 +24,22 @@ CSR_WRITE_MASKS: dict = {
     "fault": 0xFFFF,
     "retsc": 0xFFFF,
     "retir": 0xFFFF,
-    "privs": 0x0001,
+    "rscir": 0xFFFF,
+    "cntxt": CNTXT_IMPLEMENTED,
     "mpucf": 0xFFFF
 }
 CSR_EXTENSIONS: dict = {
     CsrReg.SADDR: 0, CsrReg.RADDR: 0, CsrReg.FLAGS: 0,
     CsrReg.CAUSE: 0, CsrReg.EXTNS: 0, CsrReg.FAULT: 0,
-    CsrReg.RETSC: Extn.SYSCALL, CsrReg.RETIR: Extn.INTERRUPT,
-    CsrReg.PRIVS: Extn.PRIVILEGE, CsrReg.MPUCF: Extn.PRIVILEGE
+    CsrReg.RETSC: Extn.SYSCALL, CsrReg.RETIR: Extn.INTERRUPT, CsrReg.RSCIR: Extn.INTERRUPT,
+    CsrReg.MPUCF: Extn.PRIVILEGE,
+    CsrReg.CNTXT: Extn.SYSCALL | Extn.INTERRUPT | Extn.PRIVILEGE
 }
-RESERVED_CSRS: tuple = (0b0000, 0b0111, 0b1100, 0b1101, 0b1110, 0b1111)
-USER_READABLE_CSRS: tuple = (CsrReg.SADDR, CsrReg.RADDR, CsrReg.FLAGS, CsrReg.PRIVS)
+RESERVED_CSRS: tuple = (0b0000, 0b0111, 0b1100, 0b1101, 0b1110)
+USER_READABLE_CSRS: tuple = (CsrReg.SADDR, CsrReg.RADDR, CsrReg.FLAGS, CsrReg.CNTXT)
 USER_WRITABLE_CSRS: tuple = (CsrReg.SADDR, CsrReg.RADDR, CsrReg.FLAGS)
-SHADOW_MASKS: dict = {
-    "int_rscratch": 0xFFFF,
-    "int_flags": 0x000F,
-    "syscall_privs": 0x0001,
-    "int_privs": 0x0001
-}
 MPU_REGION_COUNT: int = 4
 MPU_INDEX_SHIFT: int = 3
-BOUNDARY_IGNORED: tuple = ("int_pending",)
 MEMORY_DIFF_LIMIT: int = 20
 _SECTION_NAMES: tuple = ("special", "registers", "caps", "mpu", "writes")
 
@@ -119,13 +115,6 @@ class MisaState:
     mpu_regions: tuple
     mpu_index: int
     pc: int
-    in_syscall: bool
-    in_interrupt: bool
-    int_pending: bool
-    int_rscratch: int
-    int_flags: int
-    syscall_privs: int
-    int_privs: int
     halted: bool
     memory: bytes
 
@@ -133,6 +122,50 @@ class MisaState:
     @property
     def mpucf(self) -> int:
         return self.mpu_regions[self.mpu_index]
+
+
+    def cntxt_field(self, field: CntxtField) -> int:
+        return (self.csrs["cntxt"] & field) >> ((field & -field).bit_length() - 1)
+
+
+    @property
+    def ring(self) -> int:
+        return self.cntxt_field(CntxtField.RING)
+
+
+    @property
+    def en_ir(self) -> int:
+        return self.cntxt_field(CntxtField.EN_IR)
+
+
+    @property
+    def pend_ir(self) -> int:
+        return self.cntxt_field(CntxtField.PEND_IR)
+
+
+    @property
+    def flags_ir(self) -> int:
+        return self.cntxt_field(CntxtField.FLAGS_IR)
+
+
+    @property
+    def ring_ir(self) -> int:
+        return self.cntxt_field(CntxtField.RING_IR)
+
+
+    @property
+    def in_ir(self) -> int:
+        return self.cntxt_field(CntxtField.IN_IR)
+
+
+    @property
+    def ring_sc(self) -> int:
+        return self.cntxt_field(CntxtField.RING_SC)
+
+
+    @property
+    def in_sc(self) -> int:
+        return self.cntxt_field(CntxtField.IN_SC)
 
 
     def masked_csr(self, name: str) -> int:
@@ -156,22 +189,15 @@ class MisaState:
 
         scalars: list = [
             ("halted", "true" if (self.halted) else "false"),
-            ("inSyscall", "true" if (self.in_syscall) else "false"),
-            ("syscallPrivs", f"{self.syscall_privs:#06x}"),
-            ("inInterrupt", "true" if (self.in_interrupt) else "false"),
-            ("intPending", "true" if (self.int_pending) else "false"),
-            ("intRscratch", f"{self.int_rscratch:#06x}"),
-            ("intFlags", f"{self.int_flags:#06x}"),
-            ("intPrivs", f"{self.int_privs:#06x}"),
             ("pc", f"{self.pc:#06x}")
         ]
 
         text: str = "".join(f"{name:<12}: {value}\n" for name, value in scalars)
 
         text += "special:\n"
-        for name in CSR_REG_NAMES:
-            text += f"  {name} : {self.csrs[name]:#06x}\n"
-        text += f"  mpucf : {self.mpucf:#06x}\n"
+        for name in SPEC_SPECIAL_ORDER:
+            value: int = self.mpucf if (name == "mpucf") else self.csrs[name]
+            text += f"  {name} : {value:#06x}\n"
 
         text += "registers:\n"
         for index, name in enumerate(GP_REG_NAMES):
@@ -221,13 +247,6 @@ class MisaState:
             mpu_regions = tuple(regions),
             mpu_index = index,
             pc = _word(scalars["pc"]),
-            in_syscall = _flag(scalars.get("inSyscall", "false")),
-            in_interrupt = _flag(scalars.get("inInterrupt", "false")),
-            int_pending = _flag(scalars.get("intPending", "false")),
-            int_rscratch = _word(scalars.get("intRscratch", "0")),
-            int_flags = _word(scalars.get("intFlags", "0")),
-            syscall_privs = _word(scalars.get("syscallPrivs", "0")),
-            int_privs = _word(scalars.get("intPrivs", "0")),
             halted = _flag(scalars["halted"]),
             memory = bytes(memory)
         )
@@ -269,18 +288,6 @@ class MisaState:
             mpu_regions = tuple(regions),
             mpu_index = index,
             pc = _word(scalars["pc"]) if ("pc" in scalars) else self.pc,
-            in_syscall = _flag(scalars["inSyscall"]) if ("inSyscall" in scalars)
-                         else self.in_syscall,
-            in_interrupt = _flag(scalars["inInterrupt"]) if ("inInterrupt" in scalars)
-                           else self.in_interrupt,
-            int_pending = _flag(scalars["intPending"]) if ("intPending" in scalars)
-                          else self.int_pending,
-            int_rscratch = _word(scalars["intRscratch"]) if ("intRscratch" in scalars)
-                           else self.int_rscratch,
-            int_flags = _word(scalars["intFlags"]) if ("intFlags" in scalars) else self.int_flags,
-            syscall_privs = _word(scalars["syscallPrivs"]) if ("syscallPrivs" in scalars)
-                            else self.syscall_privs,
-            int_privs = _word(scalars["intPrivs"]) if ("intPrivs" in scalars) else self.int_privs,
             halted = _flag(scalars["halted"]) if ("halted" in scalars) else self.halted,
             memory = memory
         )
@@ -309,12 +316,6 @@ class MisaState:
 
         compare("pc", self.pc, other.pc)
         compare("halted", self.halted, other.halted)
-        compare("in_syscall", self.in_syscall, other.in_syscall)
-        compare("in_interrupt", self.in_interrupt, other.in_interrupt)
-        compare("int_pending", self.int_pending, other.int_pending)
-
-        for name, mask in SHADOW_MASKS.items():
-            compare(name, getattr(self, name) & mask, getattr(other, name) & mask)
 
         if (self.memory != other.memory) and ("memory" not in ignore):
             shown: int = 0
@@ -338,13 +339,6 @@ class MisaState:
             special = CsrRegInit(**{name: self.masked_csr(name) for name in CSR_REG_NAMES}),
             mpu = MpuInit(regions = self.mpu_regions, index = self.mpu_index),
             pc = self.pc,
-            in_syscall = self.in_syscall,
-            in_interrupt = self.in_interrupt,
-            int_pending = self.int_pending,
-            int_rscratch = self.int_rscratch,
-            int_flags = self.int_flags & SHADOW_MASKS["int_flags"],
-            syscall_privs = self.syscall_privs & SHADOW_MASKS["syscall_privs"],
-            int_privs = self.int_privs & SHADOW_MASKS["int_privs"],
             halted = self.halted
         )
 
@@ -353,4 +347,4 @@ class MisaState:
         return (f"pc={self.pc:#06x} halted={self.halted} "
                 f"cause={self.masked_csr('cause'):#06x} fault={self.csrs['fault']:#06x} "
                 f"flags={self.masked_csr('flags'):#03x} "
-                f"sc={int(self.in_syscall)} ir={int(self.in_interrupt)}")
+                f"cntxt={self.masked_csr('cntxt'):#06x}")

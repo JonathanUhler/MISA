@@ -321,17 +321,13 @@ class AmaranthTarget(Target):
 
         return MisaState(
             gp_regs = tuple(ctx.get(signal) for signal in core.gp_reg_file.gp_regs),
-            csrs = {name: ctx.get(getattr(csr_file, name)) for name in CSR_REG_NAMES},
+            csrs = {
+                name: ctx.get(core.cntxt_data if (name == "cntxt") else getattr(csr_file, name))
+                for name in CSR_REG_NAMES
+            },
             mpu_regions = tuple(ctx.get(mpu.regions[slot]) for slot in range(MPU_REGION_COUNT)),
             mpu_index = ctx.get(mpu.index),
             pc = ctx.get(core.pc),
-            in_syscall = bool(ctx.get(core.in_syscall)),
-            in_interrupt = bool(ctx.get(core.in_interrupt)),
-            int_pending = bool(ctx.get(core.int_pending)),
-            int_rscratch = ctx.get(core.int_rscratch),
-            int_flags = ctx.get(core.int_flags),
-            syscall_privs = ctx.get(core.syscall_privs),
-            int_privs = ctx.get(core.int_privs),
             halted = halted,
             memory = bfm.snapshot()
         )
