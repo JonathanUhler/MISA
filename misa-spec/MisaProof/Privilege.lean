@@ -4,64 +4,129 @@ import MisaProof.Vector
 namespace MisaSpec
 
 
--- Writing PRIVS back to the value it already holds is the identity, since a well formed state
--- holds no bit the write mask drops
-theorem privs_mask_self (q : State) (hwf : q.WF) :
-    q.special CsrReg.privs &&& CsrReg.privs.writeMask = q.special CsrReg.privs := by
-  have hm := hwf.csrMasked CsrReg.privs
-  simp only [CsrReg.writeMask] at hm
-  simp only [CsrReg.writeMask]
-  bv_decide
+/-
+CNTXT under the writes an instruction can perform. Only a write naming CNTXT itself, a processor
+update through writeCntxt, and setPendIr change it, and of those only setPendIr reaches PendIr.
+-/
 
 
--- An automatic privilege change writes the ring bit it names while the Privilege Extension is
--- enabled
-theorem privsUpdate_enabled (q : State) (v : SpecWord)
-    (h : (CsrExtns.dec (q.special CsrReg.extns)).privilege = true) :
-    q.privsUpdate v = v := by
-  unfold State.privsUpdate
+theorem State.writeReg_cntxt (q : State) (r : GpReg) (v : DataWord) :
+    (q.writeReg r v).cntxt = q.cntxt := by
+  simp only [State.cntxt, State.writeReg_special]
+
+
+theorem State.writeFlags_cntxt (q : State) (f : CsrFlags) : (q.writeFlags f).cntxt = q.cntxt := by
+  simp only [State.cntxt]
+  rw [State.writeFlags_other q CsrReg.cntxt f (by decide)]
+
+
+theorem State.writeMem_cntxt (q : State) (a : AddrWord) (v : DataWord) :
+    (q.writeMem a v).cntxt = q.cntxt :=
+  rfl
+
+
+theorem State.writeSpecial_cntxt_other (q : State) (c : CsrReg) (v : SpecWord)
+    (h : Ne c CsrReg.cntxt) :
+    (q.writeSpecial c v).cntxt = q.cntxt := by
+  simp only [State.cntxt]
+  rw [State.writeSpecial_other q c CsrReg.cntxt v (Ne.symm h)]
+
+
+theorem State.special_with_pc (q : State) (t : AddrWord) (c : CsrReg) :
+    ({ q with pc := t } : State).special c = q.special c :=
+  rfl
+
+
+theorem State.cntxt_with_pc (q : State) (t : AddrWord) :
+    ({ q with pc := t } : State).cntxt = q.cntxt :=
+  rfl
+
+
+theorem State.cntxt_with_halted (q : State) (b : Bool) :
+    ({ q with halted := b } : State).cntxt = q.cntxt :=
+  rfl
+
+
+-- No special register write changes PendIr, including a write to CNTXT itself
+theorem State.writeSpecial_pendIr (q : State) (c : CsrReg) (v : SpecWord) :
+    (q.writeSpecial c v).cntxt.pendIr = q.cntxt.pendIr := by
+  by_cases h : c = CsrReg.cntxt
+  case pos =>
+    subst h
+    simp only [State.cntxt]
+    rw [State.writeSpecial_cntxt]
+    exact CsrCntxt.merge_pendIr _ _ _
+  case neg => rw [State.writeSpecial_cntxt_other q c v h]
+
+
+theorem State.writeCntxt_pendIr (q : State) (f : CsrCntxt -> CsrCntxt) :
+    (q.writeCntxt f).cntxt.pendIr = q.cntxt.pendIr :=
+  State.writeSpecial_pendIr q CsrReg.cntxt _
+
+
+theorem State.faultAt_pendIr (q : State) (c : CsrCause) (loc : AddrWord) :
+    (q.faultAt c loc).cntxt.pendIr = q.cntxt.pendIr := by
+  rw [faultAt_cntxt]
+  rfl
+
+
+theorem State.fault_pendIr (q : State) (c : CsrCause) :
+    (q.fault c).cntxt.pendIr = q.cntxt.pendIr :=
+  State.faultAt_pendIr q c q.pc
+
+
+theorem State.next_pendIr (q : State) : (State.next q).cntxt.pendIr = q.cntxt.pendIr := by
+  simp only [State.next]
   split
-  next => rfl
-  next hc => simp [h] at hc
-
-
--- An automatic privilege change writes the current ring bit back while the Privilege Extension is
--- disabled, whatever ring bit it would otherwise have named
-theorem privsUpdate_disabled (q : State) (v : SpecWord)
-    (h : (CsrExtns.dec (q.special CsrReg.extns)).privilege = false) :
-    q.privsUpdate v = q.special CsrReg.privs := by
-  unfold State.privsUpdate
-  split
-  next hc => simp [h] at hc
+  next => exact State.fault_pendIr q _
   next => rfl
 
 
--- A state which took its PRIVS from an automatic clear is in Machine Mode: the clear lands while
--- the Privilege Extension is enabled, and the level is Machine Mode whatever the ring bit holds
--- while it is disabled
-theorem userMode_of_privsUpdate_zero (q : State) (q' : State)
+-- A fault leaves EXTNS unchanged, so the extensions it ran under are the ones its successor sees
+theorem State.faultAt_extns (q : State) (c : CsrCause) (loc : AddrWord) :
+    (q.faultAt c loc).special CsrReg.extns = q.special CsrReg.extns :=
+  (faultAt_frame q c loc).2.2.2.2.2.2.1
+
+
+-- The privilege level after a processor update of CNTXT which clears the ring bit is Machine Mode:
+-- the clear lands while the Privilege Extension is enabled, and the level is Machine Mode whatever
+-- the ring bit holds while it is disabled
+theorem userMode_after_ring_clear (q : State) (q' : State) (c' : CsrCntxt) (hc : c'.ring = false)
     (he : q'.special CsrReg.extns = q.special CsrReg.extns)
-    (hp : q'.special CsrReg.privs = q.privsUpdate 0x0000 &&& CsrReg.privs.writeMask) :
+    (hx : q'.cntxt = CsrCntxt.applyWrite q.cntxt c' (CsrExtns.dec (q.special CsrReg.extns))) :
     q'.userMode = false := by
-  simp only [State.userMode, he, hp]
-  unfold State.privsUpdate
-  split
-  next hc => simp [hc, CsrReg.writeMask]
-  next hc =>
-    have hf : (CsrExtns.dec (q.special CsrReg.extns)).privilege = false := by simpa using hc
-    simp [hf]
+  simp only [State.userMode, he, hx, CsrCntxt.applyWrite, hc]
+  cases (CsrExtns.dec (q.special CsrReg.extns)).privilege <;> simp
 
 
 -- Taking a fault leaves the processor in Machine Mode
 theorem faultAt_enters_machine_mode (q : State) (c : CsrCause) (loc : AddrWord) :
-    (q.faultAt c loc).userMode = false := by
-  refine userMode_of_privsUpdate_zero q _ ?_ ?_
-  all_goals (simp only [State.faultAt]; split)
-  all_goals simp [State.writeSpecial, CsrReg.enc, State.special, State.setCsr]
+    (q.faultAt c loc).userMode = false :=
+  userMode_after_ring_clear q _ _ rfl (State.faultAt_extns q c loc) (faultAt_cntxt q c loc)
 
 
 theorem fault_enters_machine_mode (q : State) (c : CsrCause) : (q.fault c).userMode = false :=
   faultAt_enters_machine_mode q c q.pc
+
+
+-- A SYSCALL that enters its handler saves the ring bit into RingSc and clears it (both only while
+-- the Privilege Extension is enabled) and enters the system call context (only while the System
+-- Call Extension is enabled)
+theorem syscall_saves_state (q : State) (rs : GpReg)
+    (hs : q.inSyscall = false) (hi : q.inInterrupt = false) (hpc : q.pc < 0xFFFE#16)
+    (hv : q.syscallVectorReadable) :
+    (executeSyscall q rs).cntxt
+      = CsrCntxt.applyWrite q.cntxt { q.cntxt with ringSc := q.cntxt.ring, ring := false,
+                                                   inSc := true }
+          (CsrExtns.dec (q.special CsrReg.extns)) := by
+  have hr : q.readVector 0xFFFA = Except.ok q.syscallVector := hv
+  simp only [executeSyscall, hr, hs, hi, linkAddr_of_lt q.pc hpc, Bool.or_self, Bool.false_eq_true,
+             ite_false]
+  rw [State.cntxt_with_pc, State.writeCntxt_cntxt,
+      State.writeSpecial_cntxt_other _ CsrReg.retsc _ (by decide),
+      State.writeSpecial_cntxt_other _ CsrReg.cause _ (by decide),
+      State.writeSpecial_other _ CsrReg.retsc CsrReg.extns _ (by decide),
+      State.writeSpecial_other _ CsrReg.cause CsrReg.extns _ (by decide)]
 
 
 -- A SYSCALL leaves the processor in Machine Mode whichever way it ends: entering its handler, or
@@ -69,7 +134,6 @@ theorem fault_enters_machine_mode (q : State) (c : CsrCause) : (q.fault c).userM
 theorem syscall_enters_machine_mode (q : State) (rs : GpReg) :
     (executeSyscall q rs).userMode = false := by
   simp only [executeSyscall]
-  -- a nested call, then a link overflow, then a syscall vector which cannot be read
   split
   next => exact faultAt_enters_machine_mode _ _ _
   next =>
@@ -79,90 +143,126 @@ theorem syscall_enters_machine_mode (q : State) (rs : GpReg) :
       split
       next => exact faultAt_enters_machine_mode _ _ _
       next =>
-        refine userMode_of_privsUpdate_zero q _ ?_ ?_
-        all_goals simp [State.writeSpecial, CsrReg.enc, State.special, State.setCsr]
+        refine userMode_after_ring_clear q _ { q.cntxt with ringSc := q.cntxt.ring, ring := false,
+                                                             inSc := true } rfl ?_ ?_
+        next =>
+          rw [State.special_with_pc, State.writeCntxt_other _ _ CsrReg.extns (by decide),
+              State.writeSpecial_other _ CsrReg.retsc CsrReg.extns _ (by decide),
+              State.writeSpecial_other _ CsrReg.cause CsrReg.extns _ (by decide)]
+        next =>
+          rw [State.cntxt_with_pc, State.writeCntxt_cntxt,
+              State.writeSpecial_cntxt_other _ CsrReg.retsc _ (by decide),
+              State.writeSpecial_cntxt_other _ CsrReg.cause _ (by decide),
+              State.writeSpecial_other _ CsrReg.retsc CsrReg.extns _ (by decide),
+              State.writeSpecial_other _ CsrReg.cause CsrReg.extns _ (by decide)]
+
+
+-- Taking an interrupt saves RSCRATCH into RSCIR, the preempted program counter into RETIR, FLAGS
+-- into FlagsIr, and the ring bit into RingIr (only while the Privilege Extension is enabled), clears
+-- the ring bit, enters the interrupt context, and clears the pending interrupt
+theorem interrupt_saves_state (q : State) (hv : q.intVectorReadable) :
+    q.interrupt.special CsrReg.rscir = q.register GpReg.rscratch0 ++ q.register GpReg.rscratch1
+      /\ q.interrupt.special CsrReg.retir = q.pc
+      /\ q.interrupt.cntxt
+           = { CsrCntxt.applyWrite q.cntxt
+                 { q.cntxt with ringIr := q.cntxt.ring, ring := false,
+                                flagsIr := (q.special CsrReg.flags).extractLsb' 0 4, inIr := true }
+                 (CsrExtns.dec (q.special CsrReg.extns))
+               with pendIr := false } := by
+  have h : q.readVector 0xFFF8 = Except.ok q.intVector := hv
+  refine And.intro ?_ (And.intro ?_ ?_)
+  next =>
+    simp only [State.interrupt, h]
+    simp [State.writeSpecial, CsrReg.enc, CsrReg.writeMask, State.special, State.setCsr] <;>
+      bv_decide
+  next =>
+    simp only [State.interrupt, h]
+    simp [State.writeSpecial, CsrReg.enc, CsrReg.writeMask, State.special, State.setCsr] <;>
+      bv_decide
+  next =>
+    simp only [State.interrupt, h]
+    rw [State.cntxt_with_pc, State.writeSpecial_cntxt_other _ CsrReg.retir _ (by decide),
+        State.writeSpecial_cntxt_other _ CsrReg.rscir _ (by decide), State.setPendIr_cntxt,
+        State.writeCntxt_cntxt]
+
+
+-- Taking an interrupt leaves EXTNS unchanged, whether it enters the handler or faults
+theorem interrupt_extns (q : State) :
+    q.interrupt.special CsrReg.extns = q.special CsrReg.extns := by
+  simp only [State.interrupt]
+  split
+  next =>
+    rw [State.special_with_pc, State.writeSpecial_other _ CsrReg.retir CsrReg.extns _ (by decide),
+        State.writeSpecial_other _ CsrReg.rscir CsrReg.extns _ (by decide),
+        State.setPendIr_other _ false CsrReg.extns (by decide),
+        State.writeCntxt_other _ _ CsrReg.extns (by decide)]
+  next =>
+    rw [State.faultAt_extns]
+    exact State.setPendIr_other q false CsrReg.extns (by decide)
 
 
 -- Taking an interrupt leaves the processor in Machine Mode, whether it enters its handler or faults
 -- on an interrupt vector it cannot read
 theorem interrupt_enters_machine_mode (q : State) : q.interrupt.userMode = false := by
-  simp only [State.interrupt]
-  split
-  next =>
-    refine userMode_of_privsUpdate_zero q _ ?_ ?_
-    all_goals simp [State.writeSpecial, CsrReg.enc, State.special, State.setCsr]
-  next => exact faultAt_enters_machine_mode _ _ _
+  cases h : q.readVector 0xFFF8 with
+  | error c =>
+    rw [interrupt_vector_unreadable_faults q c h]
+    exact faultAt_enters_machine_mode _ _ _
+  | ok t =>
+    have hv : q.intVectorReadable := by
+      have ha : (0xFFF8 : AddrWord) + 1 = 0xFFF9 := by bv_decide
+      have ht := readVector_ok_value q 0xFFF8 t h
+      rw [ha] at ht
+      have hiv : q.intVector = t := ht
+      show q.readVector 0xFFF8 = Except.ok q.intVector
+      rw [hiv]
+      exact h
+    have hs := (interrupt_saves_state q hv).2.2
+    simp only [State.userMode, interrupt_extns, hs, CsrCntxt.applyWrite]
+    cases (CsrExtns.dec (q.special CsrReg.extns)).privilege <;> simp
 
 
--- Taking a fault drops the ring bit through the automatic update
-theorem faultAt_privs_update (q : State) (c : CsrCause) (loc : AddrWord) :
-    (q.faultAt c loc).special CsrReg.privs
-      = q.privsUpdate 0x0000 &&& CsrReg.privs.writeMask := by
-  simp only [State.faultAt]
-  split
-  all_goals simp [State.writeSpecial, CsrReg.enc, State.special, State.setCsr]
-
-
-theorem fault_privs_update (q : State) (c : CsrCause) :
-    (q.fault c).special CsrReg.privs = q.privsUpdate 0x0000 &&& CsrReg.privs.writeMask :=
-  faultAt_privs_update q c q.pc
-
-
--- Taking a fault leaves PRIVS alone while the Privilege Extension is disabled, since a disabled
--- extension keeps the contents of the registers it defines until it is re-enabled. The processor
--- is already in Machine Mode by the definition of the privilege level, so there is nothing for the
--- trap to drop to
-theorem fault_preserves_privs_when_extension_disabled (q : State) (hwf : q.WF) (c : CsrCause)
+-- While the Privilege Extension is disabled a fault leaves CNTXT unchanged, since a disabled
+-- extension keeps the contents of the fields it defines until it is re-enabled. The processor is
+-- already in Machine Mode by the definition of the privilege level, so there is nothing for the trap
+-- to drop to.
+theorem fault_preserves_cntxt_when_privilege_disabled (q : State) (c : CsrCause)
     (h : (CsrExtns.dec (q.special CsrReg.extns)).privilege = false) :
-    (q.fault c).special CsrReg.privs = q.special CsrReg.privs := by
-  rw [fault_privs_update q c, privsUpdate_disabled q 0x0000 h]
-  exact privs_mask_self q hwf
+    (q.fault c).cntxt = q.cntxt := by
+  simp only [State.fault, faultAt_cntxt, CsrCntxt.applyWrite, h]
+  simp
 
 
--- Taking an interrupt leaves PRIVS alone while the Privilege Extension is disabled
-theorem interrupt_preserves_privs_when_extension_disabled (q : State) (hwf : q.WF)
+-- Taking an interrupt with the Privilege Extension disabled neither clears the ring bit nor saves
+-- it into RingIr, so enabling the extension inside the handler leaves RETI to restore whatever
+-- RingIr held before
+theorem interrupt_entry_with_p_disabled_preserves_ringIr (q : State) (hv : q.intVectorReadable)
     (h : (CsrExtns.dec (q.special CsrReg.extns)).privilege = false) :
-    q.interrupt.special CsrReg.privs = q.special CsrReg.privs := by
-  have hv : q.interrupt.special CsrReg.privs
-      = q.privsUpdate 0x0000 &&& CsrReg.privs.writeMask := by
-    simp only [State.interrupt]
-    split
-    next => simp [State.writeSpecial, CsrReg.enc, State.special, State.setCsr]
-    next => exact faultAt_privs_update _ _ _
-  rw [hv, privsUpdate_disabled q 0x0000 h]
-  exact privs_mask_self q hwf
+    q.interrupt.cntxt.ring = q.cntxt.ring /\ q.interrupt.cntxt.ringIr = q.cntxt.ringIr := by
+  simp [(interrupt_saves_state q hv).2.2, CsrCntxt.applyWrite, h]
 
 
--- A SYSCALL leaves PRIVS alone while the Privilege Extension is disabled
-theorem syscall_preserves_privs_when_extension_disabled (q : State) (hwf : q.WF) (rs : GpReg)
+-- A SYSCALL with the Privilege Extension disabled neither clears the ring bit nor saves it into
+-- RingSc
+theorem syscall_entry_with_p_disabled_preserves_ringSc (q : State) (rs : GpReg)
+    (hs : q.inSyscall = false) (hi : q.inInterrupt = false) (hpc : q.pc < 0xFFFE#16)
+    (hv : q.syscallVectorReadable)
     (h : (CsrExtns.dec (q.special CsrReg.extns)).privilege = false) :
-    (executeSyscall q rs).special CsrReg.privs = q.special CsrReg.privs := by
-  have hv : (executeSyscall q rs).special CsrReg.privs
-      = q.privsUpdate 0x0000 &&& CsrReg.privs.writeMask := by
-    simp only [executeSyscall]
-    split
-    next => exact faultAt_privs_update _ _ _
-    next =>
-      split
-      next => exact faultAt_privs_update _ _ _
-      next =>
-        split
-        next => exact faultAt_privs_update _ _ _
-        next => simp [State.writeSpecial, CsrReg.enc, State.special, State.setCsr]
-  rw [hv, privsUpdate_disabled q 0x0000 h]
-  exact privs_mask_self q hwf
+    (executeSyscall q rs).cntxt.ring = q.cntxt.ring
+      /\ (executeSyscall q rs).cntxt.ringSc = q.cntxt.ringSc := by
+  simp [syscall_saves_state q rs hs hi hpc hv, CsrCntxt.applyWrite, h]
 
 
--- A special register write that names neither PRIVS nor EXTNS leaves the privilege level unchanged
+-- A special register write that names neither CNTXT nor EXTNS leaves the privilege level unchanged
 theorem writeSpecial_userMode (q : State) (c : CsrReg) (v : SpecWord)
-    (hp : Ne c CsrReg.privs) (he : Ne c CsrReg.extns) :
+    (hp : Ne c CsrReg.cntxt) (he : Ne c CsrReg.extns) :
     (q.writeSpecial c v).userMode = q.userMode := by
   simp only [State.userMode]
   rw [State.writeSpecial_other q c CsrReg.extns v (Ne.symm he),
-      State.writeSpecial_other q c CsrReg.privs v (Ne.symm hp)]
+      State.writeSpecial_cntxt_other q c v hp]
 
 
--- A WSR that User Mode is permitted to perform names neither PRIVS nor EXTNS, so it cannot raise
+-- A WSR that User Mode is permitted to perform names neither CNTXT nor EXTNS, so it cannot raise
 -- the privilege level
 theorem wsr_user_preserves_userMode (q : State) (v : SpecWord) (csr : CsrReg)
     (hu : q.userMode = true) (hg : Not ((q.userMode && !csr.userWritable) = true)) :
@@ -208,7 +308,7 @@ theorem interrupt_pc_eq_intVector (q : State) (hv : q.intVectorReadable) :
     q.interrupt.pc = q.interrupt.intVector := by
   have h : q.readVector 0xFFF8 = Except.ok q.intVector := hv
   simp only [State.interrupt, h, State.intVector, State.memory]
-  simp [State.writeSpecial, State.setCsr]
+  simp [State.writeCntxt, State.setPendIr, State.writeSpecial, State.setCsr]
 
 
 -- An interrupt is contained the same way a fault is: it lands on the interrupt handler address, or
@@ -287,39 +387,39 @@ theorem decodeAndExecute_contained (s : State) (hu : s.userMode = true) :
     next =>
       simp only [executeAdd]
       refine next_contained3 s _ hu ?_
-      simp [State.userMode, State.writeReg_special, CsrReg.enc]
+      simp [State.userMode, State.cntxt, State.writeReg_special, CsrReg.enc]
     next =>
       simp only [executeAdc]
       refine next_contained3 s _ hu ?_
-      simp [State.userMode, State.writeReg_special, CsrReg.enc]
+      simp [State.userMode, State.cntxt, State.writeReg_special, CsrReg.enc]
     next =>
       simp only [executeSub]
       refine next_contained3 s _ hu ?_
-      simp [State.userMode, State.writeReg_special, CsrReg.enc]
+      simp [State.userMode, State.cntxt, State.writeReg_special, CsrReg.enc]
     next =>
       simp only [executeSbb]
       refine next_contained3 s _ hu ?_
-      simp [State.userMode, State.writeReg_special, CsrReg.enc]
+      simp [State.userMode, State.cntxt, State.writeReg_special, CsrReg.enc]
     next =>
       simp only [executeAnd]
       refine next_contained3 s _ hu ?_
-      simp [State.userMode, State.writeReg_special, CsrReg.enc]
+      simp [State.userMode, State.cntxt, State.writeReg_special, CsrReg.enc]
     next =>
       simp only [executeOr]
       refine next_contained3 s _ hu ?_
-      simp [State.userMode, State.writeReg_special, CsrReg.enc]
+      simp [State.userMode, State.cntxt, State.writeReg_special, CsrReg.enc]
     next =>
       simp only [executeXor]
       refine next_contained3 s _ hu ?_
-      simp [State.userMode, State.writeReg_special, CsrReg.enc]
+      simp [State.userMode, State.cntxt, State.writeReg_special, CsrReg.enc]
     next =>
       simp only [executeRrc]
       refine next_contained3 s _ hu ?_
-      simp [State.userMode, State.writeReg_special, CsrReg.enc]
+      simp [State.userMode, State.cntxt, State.writeReg_special, CsrReg.enc]
     next =>
       simp only [executeSet]
       refine next_contained3 s _ hu ?_
-      simp [State.userMode, State.writeReg_special]
+      simp [State.userMode, State.cntxt, State.writeReg_special]
     -- LD and ST, each with a stack and a register base form
     next =>
       simp only [executeLd]
@@ -327,14 +427,14 @@ theorem decodeAndExecute_contained (s : State) (hu : s.userMode = true) :
       all_goals first
         | exact Or.inr (Or.inl (fault_enters_fault_handler _ _))
         | (refine next_contained3 s _ hu ?_
-           simp [State.userMode, State.writeReg_special, State.writeSpecial_other])
+           simp [State.userMode, State.cntxt, State.writeReg_special, State.writeSpecial_other])
     next =>
       simp only [executeSt]
       repeat (any_goals split)
       all_goals first
         | exact Or.inr (Or.inl (fault_enters_fault_handler _ _))
         | (refine next_contained3 s _ hu ?_
-           simp [State.userMode, State.writeSpecial_other, State.writeMem])
+           simp [State.userMode, State.cntxt, State.writeSpecial_other, State.writeMem])
     -- RSR only reads, and WSR can only name a register User Mode may write
     next =>
       simp only [executeRsr]
@@ -342,7 +442,7 @@ theorem decodeAndExecute_contained (s : State) (hu : s.userMode = true) :
       next => exact Or.inr (Or.inl (fault_enters_fault_handler _ _))
       next =>
         refine next_contained3 s _ hu ?_
-        simp [State.userMode, State.writeReg_special]
+        simp [State.userMode, State.cntxt, State.writeReg_special]
     next =>
       simp only [executeWsr]
       split
@@ -410,7 +510,8 @@ theorem decodeAndExecute_contained (s : State) (hu : s.userMode = true) :
             have ht := readVector_ok_value s 0xFFFA t hok
             rw [ha] at ht
             refine Or.inr (Or.inr ?_)
-            simp only [State.syscallVector, State.writeSpecial, State.special, State.setCsr]
+            simp only [State.syscallVector, State.writeCntxt, State.writeSpecial, State.special,
+                       State.setCsr]
             exact ht.symm
 
 
@@ -457,18 +558,17 @@ theorem user_cannot_escalate (q : State) (_hwf : q.WF) (hh : q.halted = false)
         cases interrupt_contained q with
         | inl hiv' => exact Or.inr (Or.inr (Or.inr hiv'))
         | inr hfh  => exact Or.inr (Or.inl hfh)
-      next =>
-        refine Or.imp id (fun h => Or.imp id Or.inl h) (execute_contained _ ?_)
-        exact hu
+      next => exact Or.imp id (fun h => Or.imp id Or.inl h) (execute_contained q hu)
   rw [hfv, hsv, hiv] at hpost
   exact hpost
 
 
--- The special registers readable from User Mode are SADDR, RADDR, FLAGS, and PRIVS
+
+-- The special registers readable from User Mode are SADDR, RADDR, FLAGS, and CNTXT
 theorem userReadable_table (csr : CsrReg) :
     csr.userReadable
       = (decide (csr = CsrReg.saddr) || decide (csr = CsrReg.raddr)
-         || decide (csr = CsrReg.flags) || decide (csr = CsrReg.privs)) := by
+         || decide (csr = CsrReg.flags) || decide (csr = CsrReg.cntxt)) := by
   cases csr <;> decide
 
 
@@ -490,9 +590,10 @@ theorem userWritable_subset_userReadable (csr : CsrReg) (h : csr.userWritable = 
   all_goals simp [CsrReg.userWritable] at h
 
 
--- PRIVS is readable but not writable from User Mode
-theorem privs_readable_not_writable :
-    CsrReg.privs.userReadable = true /\ CsrReg.privs.userWritable = false :=
+-- CNTXT is readable but not writable from User Mode, so User Mode can see its own privilege level
+-- but not change it (CX-04)
+theorem cntxt_readable_not_writable :
+    CsrReg.cntxt.userReadable = true /\ CsrReg.cntxt.userWritable = false :=
   And.intro rfl rfl
 
 
@@ -540,109 +641,39 @@ theorem halt_privileged_in_user_mode (q : State) (rs : GpReg) (hu : q.userMode =
 
 -- A SYSCALL in User Mode is not privileged, since it is how User Mode reaches Machine Mode
 theorem syscall_allowed_in_user_mode (q : State) (rs : GpReg) (_hu : q.userMode = true)
+    (hS : (CsrExtns.dec (q.special CsrReg.extns)).syscall = true)
     (hs : q.inSyscall = false) (hi : q.inInterrupt = false) (hpc : q.pc < 0xFFFE#16)
     (hv : q.syscallVectorReadable) :
     Ne (executeSyscall q rs) (q.fault CsrCause.privilegedInstruction) := by
   intro he
-  have hr : q.readVector 0xFFFA = Except.ok q.syscallVector := hv
+  have hext : (executeSyscall q rs).special CsrReg.extns = q.special CsrReg.extns := by
+    rw [he]
+    exact State.faultAt_extns q _ _
   have h1 : (executeSyscall q rs).inSyscall = true := by
-    simp only [executeSyscall, hr]
-    simp [hs, hi, linkAddr_of_lt q.pc hpc]
+    simp only [State.inSyscall, hext, syscall_saves_state q rs hs hi hpc hv, CsrCntxt.applyWrite,
+               hS]
+    simp
   rw [he, (fault_preserves_context q CsrCause.privilegedInstruction).1, hs] at h1
   simp at h1
 
 
--- No WSR can reach the internal slots holding the automatically saved RSCRATCH, FLAGS, and PRIVS
--- values, which have no special register encoding and so cannot be read either
-theorem wsr_cannot_reach_int_slots (q : State) (rs1 : GpReg) (rs2 : GpReg) (csr : CsrReg) :
-    let q' := executeWsr q rs1 rs2 csr
-    q'.intRscratch = q.intRscratch
-      /\ q'.intFlags = q.intFlags
-      /\ q'.intPrivs = q.intPrivs
-      /\ q'.syscallPrivs = q.syscallPrivs := by
-  simp only [executeWsr]
-  split
-  next => exact (State.fault_int_frame _ _).2
-  next => simp [State.next_int_frame, State.writeSpecial_int_frame]
-
-
--- Executing a decoded instruction leaves the pending interrupt flag and the interrupt save slots
--- unchanged, because no instruction names them and only taking an interrupt writes them
-theorem decodeAndExecute_int_frame (q : State) :
-    (decodeAndExecute q).intPending = q.intPending
-      /\ (decodeAndExecute q).intRscratch = q.intRscratch
-      /\ (decodeAndExecute q).intFlags = q.intFlags
-      /\ (decodeAndExecute q).intPrivs = q.intPrivs := by
-  simp only [decodeAndExecute, executeHalt, executeSyscall, executeAdd, executeAdc, executeSub,
-             executeSbb, executeAnd, executeOr, executeXor, executeRrc, executeSet, executeLd,
-             executeSt, executeRsr, executeWsr, executeJal, executeJmp, executeJmpCsr]
-  repeat (any_goals split)
-  all_goals
-    simp [State.writeReg_int_frame, State.writeSpecial_int_frame, State.next_int_frame,
-          State.writeMem, State.fault_int_frame, State.faultAt_int_frame, State.writeFlags,
-          State.setCsr, State.setMem]
-
-
--- Fetching and executing leaves the pending interrupt flag and the interrupt save slots unchanged
-theorem execute_int_frame (q : State) :
-    (execute q).intPending = q.intPending
-      /\ (execute q).intRscratch = q.intRscratch
-      /\ (execute q).intFlags = q.intFlags
-      /\ (execute q).intPrivs = q.intPrivs := by
-  simp only [execute]
-  split
-  next => simp [State.fault_int_frame]
-  next => exact decodeAndExecute_int_frame q
-
-
--- Only taking an interrupt writes the interrupt save slots, so an interrupt handler cannot forge
--- the context it will return to
-theorem step_preserves_int_slots (q : State)
-    (h : Not ((q.intPending && q.canInterrupt) = true)) :
-    let q' := step q
-    q'.intRscratch = q.intRscratch /\ q'.intFlags = q.intFlags /\ q'.intPrivs = q.intPrivs := by
-  simp only [step]
-  split
-  next => exact And.intro rfl (And.intro rfl rfl)
-  next =>
-    have hf := execute_int_frame { q with intPending := false }
-    exact And.intro hf.2.1 (And.intro hf.2.2.1 hf.2.2.2)
-
-
--- Taking an interrupt leaves the system call PRIVS slot alone, so an interrupt inside a system call
--- context does not disturb the value the system call return will restore
-theorem interrupt_preserves_syscall_privs (q : State) :
-    q.interrupt.syscallPrivs = q.syscallPrivs := by
-  simp only [State.interrupt]
-  split
-  next => rfl
-  next => exact (State.faultAt_int_frame _ _ _).2.2.2.2
-
-
--- A SYSCALL saves the current PRIVS value into the system call slot
-theorem syscall_saves_privs (q : State) (rs : GpReg)
-    (hs : q.inSyscall = false) (hi : q.inInterrupt = false) (hpc : q.pc < 0xFFFE#16)
-    (hv : q.syscallVectorReadable) :
-    (executeSyscall q rs).syscallPrivs = q.special CsrReg.privs := by
-  have hr : q.readVector 0xFFFA = Except.ok q.syscallVector := hv
-  simp only [executeSyscall, hr]
-  simp [hs, hi, linkAddr_of_lt q.pc hpc]
-
-
--- Taking an interrupt saves the current PRIVS value into the interrupt slot
-theorem interrupt_saves_privs (q : State) (hv : q.intVectorReadable) :
-    q.interrupt.intPrivs = q.special CsrReg.privs := by
-  have h : q.readVector 0xFFF8 = Except.ok q.intVector := hv
-  simp only [State.interrupt, h, State.intVector, State.memory]
+-- An interrupt vector that can be read makes the interrupt handler address readable
+theorem intVectorReadable_of_ok (q : State) (t : AddrWord) (h : q.readVector 0xFFF8 = Except.ok t) :
+    q.intVectorReadable := by
+  have ha : (0xFFF8 : AddrWord) + 1 = 0xFFF9 := by bv_decide
+  have ht := readVector_ok_value q 0xFFF8 t h
+  rw [ha] at ht
+  have hiv : q.intVector = t := ht
+  show q.readVector 0xFFF8 = Except.ok q.intVector
+  rw [hiv]
+  exact h
 
 
 -- Taking an interrupt sets RETIR to the address of the preempted instruction, so the return
 -- resumes with that instruction rather than skipping it
 theorem interrupt_saves_preempted_pc (q : State) (hv : q.intVectorReadable) :
-    q.interrupt.special CsrReg.retir = q.pc := by
-  have h : q.readVector 0xFFF8 = Except.ok q.intVector := hv
-  simp only [State.interrupt, h, State.intVector, State.memory]
-  simp [State.writeSpecial, CsrReg.enc, CsrReg.writeMask, State.special, State.setCsr] <;> bv_decide
+    q.interrupt.special CsrReg.retir = q.pc :=
+  (interrupt_saves_state q hv).2.1
 
 
 -- A SYSCALL sets RETSC to the address after itself, since the SYSCALL is the instruction that
@@ -653,7 +684,7 @@ theorem syscall_saves_next_pc (q : State) (rs : GpReg)
     (executeSyscall q rs).special CsrReg.retsc = q.pc + 2 := by
   have hr : q.readVector 0xFFFA = Except.ok q.syscallVector := hv
   simp only [executeSyscall, hr]
-  simp [hs, hi, linkAddr_of_lt q.pc hpc, State.writeSpecial, CsrReg.enc,
+  simp [hs, hi, linkAddr_of_lt q.pc hpc, State.writeCntxt, State.writeSpecial, CsrReg.enc,
         CsrReg.writeMask, State.special, State.setCsr] <;> bv_decide
 
 
@@ -675,186 +706,285 @@ theorem syscall_jumps_to_vector (q : State) (rs : GpReg)
   simp [hs, hi, linkAddr_of_lt q.pc hpc, State.syscallVector]
 
 
--- Taking an interrupt leaves CAUSE unchanged, unlike a system call or a fault
+-- Taking an interrupt leaves CAUSE unchanged, unlike a system call or a fault (CX-23)
 theorem interrupt_preserves_cause (q : State) (hv : q.intVectorReadable) :
     q.interrupt.special CsrReg.cause = q.special CsrReg.cause := by
   have h : q.readVector 0xFFF8 = Except.ok q.intVector := hv
   simp only [State.interrupt, h, State.intVector, State.memory]
-  simp [State.writeSpecial, CsrReg.enc, State.special, State.setCsr]
+  simp [State.writeCntxt, State.setPendIr, State.writeSpecial, CsrReg.enc, State.special,
+        State.setCsr]
 
 
--- A JMP to RETIR from an interrupt context restores the saved registers, flags, and PRIVS from the
--- internal slots, branches to the saved program counter, and leaves the context. The ring bit goes
--- through the automatic update, which is a no-op while the Privilege Extension is disabled
+-- Taking an interrupt leaves the system call state alone: RETSC, RingSc, and InSc, so an interrupt
+-- inside a system call context does not disturb what the system call return will restore (CX-26)
+theorem interrupt_preserves_syscall_state (q : State) (hv : q.intVectorReadable) :
+    q.interrupt.special CsrReg.retsc = q.special CsrReg.retsc
+      /\ q.interrupt.cntxt.ringSc = q.cntxt.ringSc
+      /\ q.interrupt.cntxt.inSc = q.cntxt.inSc := by
+  have h : q.readVector 0xFFF8 = Except.ok q.intVector := hv
+  refine And.intro ?_ ?_
+  next =>
+    simp only [State.interrupt, h]
+    simp [State.writeCntxt, State.setPendIr, State.writeSpecial, CsrReg.enc, State.special,
+          State.setCsr]
+  next => simp [(interrupt_saves_state q hv).2.2, CsrCntxt.applyWrite]
+
+
+-- Taking an interrupt does not change whether the processor is in a system call context
+theorem interrupt_preserves_syscall_context (q : State) :
+    q.interrupt.inSyscall = q.inSyscall := by
+  cases h : q.readVector 0xFFF8 with
+  | error c =>
+    rw [interrupt_vector_unreadable_faults q c h, (faultAt_preserves_context _ c 0xFFF8).1]
+    simp only [State.inSyscall, State.setPendIr_cntxt,
+               State.setPendIr_other q false CsrReg.extns (by decide)]
+  | ok t =>
+    have hv := intVectorReadable_of_ok q t h
+    simp only [State.inSyscall, interrupt_extns, (interrupt_saves_state q hv).2.2,
+               CsrCntxt.applyWrite]
+    simp
+
+
+-- A JMP to RETIR from an interrupt context restores RSCRATCH0 and RSCRATCH1 from RSCIR, FLAGS from
+-- FlagsIr, and the ring bit from RingIr (only while the Privilege Extension is enabled), leaves the
+-- interrupt context, and branches to RETIR
 theorem retir_restores (q : State) (hu : q.userMode = false) (hi : q.inInterrupt = true) :
     let q' := executeJmpCsr q CsrReg.retir CmpFlag.always
-    q'.register GpReg.rscratch0 = q.intRscratch.extractLsb' 8 8
-      /\ q'.register GpReg.rscratch1 = q.intRscratch.extractLsb' 0 8
-      /\ q'.special CsrReg.flags = (CsrFlags.dec q.intFlags).enc
-      /\ q'.special CsrReg.privs = q.privsUpdate q.intPrivs &&& CsrReg.privs.writeMask
-      /\ q'.pc = q.special CsrReg.retir
-      /\ q'.inInterrupt = false := by
-  simp only [executeJmpCsr]
-  split
-  next hg =>
-    rw [hu] at hg
-    simp at hg
+    q'.register GpReg.rscratch0 = (q.special CsrReg.rscir).extractLsb' 8 8
+      /\ q'.register GpReg.rscratch1 = (q.special CsrReg.rscir).extractLsb' 0 8
+      /\ q'.special CsrReg.flags = (CsrFlags.dec (q.cntxt.flagsIr.setWidth 16)).enc
+      /\ q'.cntxt
+           = CsrCntxt.applyWrite q.cntxt { q.cntxt with ring := q.cntxt.ringIr, inIr := false }
+               (CsrExtns.dec (q.special CsrReg.extns))
+      /\ q'.special CsrReg.extns = q.special CsrReg.extns
+      /\ q'.halted = q.halted
+      /\ q'.pc = q.special CsrReg.retir := by
+  have hg : (q.userMode && !CsrReg.retir.userReadable) = false := by simp [hu]
+  simp only [executeJmpCsr, hg, hi, bne_self_eq_false, Bool.false_eq_true, ite_false, ite_true]
+  refine And.intro ?_ (And.intro ?_ (And.intro ?_ (And.intro ?_ (And.intro ?_
+    (And.intro ?_ trivial)))))
   next =>
-    split
-    next hc => simp at hc
-    next =>
-      refine And.intro ?_ (And.intro ?_ (And.intro ?_ (And.intro ?_ (And.intro ?_ rfl))))
-      all_goals
-        simp [State.register, State.special, State.writeSpecial, State.writeFlags, State.writeReg,
-              State.setCsr, State.setReg, GpReg.enc, CsrReg.enc, CsrReg.writeMask]
+    simp [State.writeCntxt, State.register, State.writeSpecial, State.writeFlags,
+          State.writeReg, State.setCsr, State.setReg, GpReg.enc]
+  next =>
+    simp [State.writeCntxt, State.register, State.writeSpecial, State.writeFlags,
+          State.writeReg, State.setCsr, State.setReg, GpReg.enc]
+  next =>
+    rw [State.special_with_pc, State.writeCntxt_other _ _ CsrReg.flags (by decide)]
+    simp [State.writeReg, CsrReg.enc]
+  next =>
+    rw [State.cntxt_with_pc, State.writeCntxt_cntxt, State.writeFlags_cntxt,
+        State.writeReg_cntxt, State.writeReg_cntxt,
+        State.writeFlags_other _ CsrReg.extns _ (by decide), State.writeReg_special,
+        State.writeReg_special]
+  next =>
+    rw [State.special_with_pc, State.writeCntxt_other _ _ CsrReg.extns (by decide),
+        State.writeFlags_other _ CsrReg.extns _ (by decide), State.writeReg_special,
+        State.writeReg_special]
+  next =>
+    simp [State.writeCntxt, State.writeSpecial, State.writeFlags, State.writeReg, State.setReg,
+          State.setCsr]
 
 
--- Under the Privilege Extension a JMP to RETIR restores exactly the ring bit the interrupt
--- displaced
-theorem retir_restores_privs (q : State) (hu : q.userMode = false) (hi : q.inInterrupt = true)
+-- A JMP to RETIR leaves the interrupt context
+theorem retir_leaves_interrupt_context (q : State) (hu : q.userMode = false)
+    (hi : q.inInterrupt = true) :
+    (executeJmpCsr q CsrReg.retir CmpFlag.always).inInterrupt = false := by
+  have hr := retir_restores q hu hi
+  simp only [State.inInterrupt, hr.2.2.2.2.1, hr.2.2.2.1, CsrCntxt.applyWrite]
+  cases (CsrExtns.dec (q.special CsrReg.extns)).interrupt <;> simp
+
+
+-- Under the Privilege Extension a JMP to RETIR restores exactly the ring bit held in RingIr, which
+-- is the one the interrupt displaced unless software has since overwritten it (CX-15)
+theorem retir_restores_ring (q : State) (hu : q.userMode = false) (hi : q.inInterrupt = true)
     (h : (CsrExtns.dec (q.special CsrReg.extns)).privilege = true) :
-    (executeJmpCsr q CsrReg.retir CmpFlag.always).special CsrReg.privs
-      = q.intPrivs &&& CsrReg.privs.writeMask := by
-  rw [(retir_restores q hu hi).2.2.2.1, privsUpdate_enabled q q.intPrivs h]
+    (executeJmpCsr q CsrReg.retir CmpFlag.always).cntxt.ring = q.cntxt.ringIr := by
+  simp [(retir_restores q hu hi).2.2.2.1, CsrCntxt.applyWrite, h]
 
 
--- A JMP to RETIR leaves PRIVS alone while the Privilege Extension is disabled, so the saved ring
--- bit stays in its slot instead of reappearing in a register the extension no longer governs
-theorem retir_preserves_privs_when_extension_disabled (q : State) (hwf : q.WF)
-    (hu : q.userMode = false) (hi : q.inInterrupt = true)
+-- A JMP to RETIR leaves the ring bit alone while the Privilege Extension is disabled, so the saved
+-- ring bit stays in RingIr instead of reappearing in a field the extension no longer governs (S6)
+theorem retir_preserves_ring_when_privilege_disabled (q : State) (hu : q.userMode = false)
+    (hi : q.inInterrupt = true)
     (h : (CsrExtns.dec (q.special CsrReg.extns)).privilege = false) :
-    (executeJmpCsr q CsrReg.retir CmpFlag.always).special CsrReg.privs
-      = q.special CsrReg.privs := by
-  rw [(retir_restores q hu hi).2.2.2.1, privsUpdate_disabled q q.intPrivs h]
-  exact privs_mask_self q hwf
+    (executeJmpCsr q CsrReg.retir CmpFlag.always).cntxt.ring = q.cntxt.ring := by
+  simp [(retir_restores q hu hi).2.2.2.1, CsrCntxt.applyWrite, h]
 
 
--- Under the Privilege Extension a JMP to RETIR from an interrupt context leaves PRIVS holding the
--- saved ring bit, or a cleared one if the return was itself privileged because the context had
--- raised the level to User Mode
-theorem retir_discards_privs (q : State) (hi : q.inInterrupt = true)
-    (he : (CsrExtns.dec (q.special CsrReg.extns)).privilege = true) :
-    (executeJmpCsr q CsrReg.retir CmpFlag.always).special CsrReg.privs
-        = q.intPrivs &&& CsrReg.privs.writeMask
-      \/ (executeJmpCsr q CsrReg.retir CmpFlag.always).special CsrReg.privs = 0x0000 := by
-  cases hum : q.userMode
-  next => exact Or.inl (retir_restores_privs q hum hi he)
-  next =>
-    refine Or.inr ?_
-    rw [jmpCsr_privilege_precedence_retir q CmpFlag.always hum, fault_privs_update,
-        privsUpdate_enabled q 0x0000 he]
+-- A WSR to CNTXT changes exactly the fields whose extensions are all enabled, to the value written
+theorem State.writeSpecial_cntxt_fields (q : State) (v : SpecWord) :
+    (q.writeSpecial CsrReg.cntxt v).cntxt
+      = CsrCntxt.applyWrite q.cntxt (CsrCntxt.dec v) (CsrExtns.dec (q.special CsrReg.extns)) := by
+  have hv : (CsrCntxt.dec v).enc &&& CsrReg.cntxt.writeMask = v &&& CsrReg.cntxt.writeMask := by
+    rw [CsrCntxt.enc_dec]
+    simp only [CsrReg.writeMask]
     bv_decide
+  simp only [State.cntxt]
+  rw [State.writeSpecial_cntxt, <- hv]
+  exact CsrCntxt.dec_merge _ _ _
 
 
--- A WSR to PRIVS inside an interrupt context does not survive the return. A cleared ring bit
--- leaves the return to restore the saved one, and a set ring bit enters User Mode, where the
--- return is a privileged instruction and the fault it raises clears the bit again.
-theorem wsr_privs_does_not_survive_return (q : State) (_hwf : q.WF) (rs1 : GpReg) (rs2 : GpReg)
-    (hu : q.userMode = false) (hi : q.inInterrupt = true) (hpc : q.pc < 0xFFF0#16)
-    (he : (CsrExtns.dec (q.special CsrReg.extns)).privilege = true) :
-    let q1 := executeWsr q rs1 rs2 CsrReg.privs
+-- No WSR changes PendIr, even one naming CNTXT (CX-03)
+theorem pendIr_ignores_wsr (q : State) (rs1 : GpReg) (rs2 : GpReg) (csr : CsrReg) :
+    (executeWsr q rs1 rs2 csr).cntxt.pendIr = q.cntxt.pendIr := by
+  simp only [executeWsr]
+  split
+  next => exact State.fault_pendIr _ _
+  next => rw [State.next_pendIr, State.writeSpecial_pendIr]
+
+
+-- Writing RingIr inside an interrupt context chooses the ring bit RETI returns in, which is how a
+-- scheduler resumes a thread at a different privilege level than the one it preempted. The written
+-- value has to keep InIr set and the ring bit clear, or the RETI would fault (CX-15).
+theorem wsr_ringIr_chooses_return_ring (q : State) (rs1 : GpReg) (rs2 : GpReg)
+    (hu : q.userMode = false) (hpc : q.pc < 0xFFF0#16)
+    (hP : (CsrExtns.dec (q.special CsrReg.extns)).privilege = true)
+    (hI : (CsrExtns.dec (q.special CsrReg.extns)).interrupt = true)
+    (hring : (CsrCntxt.dec (q.register rs1 ++ q.register rs2)).ring = false)
+    (hinir : (CsrCntxt.dec (q.register rs1 ++ q.register rs2)).inIr = true) :
+    let q1 := executeWsr q rs1 rs2 CsrReg.cntxt
     let q2 := executeJmpCsr q1 CsrReg.retir CmpFlag.always
-    q2.special CsrReg.privs = q.intPrivs &&& CsrReg.privs.writeMask
-      \/ q2.special CsrReg.privs = 0x0000 := by
-  -- the WSR commits its value and advances, since the program counter is far from the end of the
-  -- address space
-  have hlt : (q.writeSpecial CsrReg.privs (q.register rs1 ++ q.register rs2)).pc < 0xFFFE#16 := by
+    q2.cntxt.ring = (CsrCntxt.dec (q.register rs1 ++ q.register rs2)).ringIr := by
+  have hlt : (q.writeSpecial CsrReg.cntxt (q.register rs1 ++ q.register rs2)).pc < 0xFFFE#16 := by
     rw [State.writeSpecial_pc]
     bv_decide
-  have hw : executeWsr q rs1 rs2 CsrReg.privs
-      = State.next (q.writeSpecial CsrReg.privs (q.register rs1 ++ q.register rs2)) := by
+  have hw : executeWsr q rs1 rs2 CsrReg.cntxt
+      = State.next (q.writeSpecial CsrReg.cntxt (q.register rs1 ++ q.register rs2)) := by
     simp [executeWsr, hu]
   simp only [hw]
-  -- the WSR reaches neither EXTNS nor the interrupt context nor the saved ring bit, so the return
-  -- it runs into is the one the interrupt set up
-  have hex : (State.next (q.writeSpecial CsrReg.privs (q.register rs1 ++ q.register rs2))).special
+  -- the WSR advances without faulting, so the state the RETI runs from holds the written fields
+  have hex : (State.next (q.writeSpecial CsrReg.cntxt (q.register rs1 ++ q.register rs2))).special
       CsrReg.extns = q.special CsrReg.extns := by
     rw [next_special_of_lt _ CsrReg.extns hlt,
-        State.writeSpecial_other q CsrReg.privs CsrReg.extns _ (by decide)]
-  have hin : (State.next (q.writeSpecial CsrReg.privs
+        State.writeSpecial_other q CsrReg.cntxt CsrReg.extns _ (by decide)]
+  have hc : (State.next (q.writeSpecial CsrReg.cntxt (q.register rs1 ++ q.register rs2))).cntxt
+      = CsrCntxt.applyWrite q.cntxt (CsrCntxt.dec (q.register rs1 ++ q.register rs2))
+          (CsrExtns.dec (q.special CsrReg.extns)) := by
+    simp only [State.cntxt]
+    rw [next_special_of_lt _ CsrReg.cntxt hlt]
+    exact State.writeSpecial_cntxt_fields q _
+  have hu1 : (State.next (q.writeSpecial CsrReg.cntxt
+      (q.register rs1 ++ q.register rs2))).userMode = false := by
+    simp only [State.userMode, hex, hc, CsrCntxt.applyWrite, hP, hring]
+    simp
+  have hi1 : (State.next (q.writeSpecial CsrReg.cntxt
       (q.register rs1 ++ q.register rs2))).inInterrupt = true := by
-    simp only [State.next]
-    split
-    next => rw [(fault_preserves_context _ CsrCause.pcOverflow).2]; exact hi
-    next => exact hi
-  have hip : (State.next (q.writeSpecial CsrReg.privs
-      (q.register rs1 ++ q.register rs2))).intPrivs = q.intPrivs := by
-    rw [(State.next_int_frame _).2.2.2.1, (State.writeSpecial_int_frame q CsrReg.privs _).2.2.2.1]
-  have hor := retir_discards_privs _ hin (by rw [hex]; exact he)
-  rw [hip] at hor
-  exact hor
+    simp only [State.inInterrupt, hex, hc, CsrCntxt.applyWrite, hI, hinir]
+    simp
+  rw [retir_restores_ring _ hu1 hi1 (by rw [hex]; exact hP), hc]
+  simp [CsrCntxt.applyWrite, hP, hI]
 
 
--- An interrupt and its immediate return are a round trip on the ring bit either way the Privilege
--- Extension is set: the return replays the saved bit while the extension is enabled, and neither
--- the entry nor the return touches PRIVS while it is disabled
-theorem interrupt_privs_round_trip (q : State) (hwf : q.WF) (hv : q.intVectorReadable) :
-    q.interrupt.privsUpdate q.interrupt.intPrivs &&& CsrReg.privs.writeMask
-      = q.special CsrReg.privs := by
-  have he : q.interrupt.special CsrReg.extns = q.special CsrReg.extns := by
-    simp only [State.interrupt]
-    split
-    next => simp [State.writeSpecial, CsrReg.enc, State.special, State.setCsr]
-    next => exact (faultAt_frame _ _ _).2.2.2.2.2.2.1
-  rw [interrupt_saves_privs q hv]
-  unfold State.privsUpdate
-  rw [he]
-  split
-  next => exact privs_mask_self q hwf
-  next hc =>
-    have hd : (CsrExtns.dec (q.special CsrReg.extns)).privilege = false := by simpa using hc
-    rw [interrupt_preserves_privs_when_extension_disabled q hwf hd]
-    exact privs_mask_self q hwf
+-- A JMP to RETSC from a system call context restores the ring bit from RingSc (only while the
+-- Privilege Extension is enabled), leaves the context, and branches to RETSC
+theorem retsc_leaves_syscall_context (q : State) (hu : q.userMode = false)
+    (hs : q.inSyscall = true) (hi : q.inInterrupt = false) :
+    let q' := executeJmpCsr q CsrReg.retsc CmpFlag.always
+    q'.cntxt
+        = CsrCntxt.applyWrite q.cntxt { q.cntxt with ring := q.cntxt.ringSc, inSc := false }
+            (CsrExtns.dec (q.special CsrReg.extns))
+      /\ q'.special CsrReg.extns = q.special CsrReg.extns
+      /\ q'.pc = q.special CsrReg.retsc := by
+  have hg : (q.userMode && !CsrReg.retsc.userReadable) = false := by simp [hu]
+  have hc : (q.inSyscall && !q.inInterrupt) = true := by simp [hs, hi]
+  simp only [executeJmpCsr, hg, hc, bne_self_eq_false, Bool.false_eq_true, ite_false, ite_true]
+  refine And.intro ?_ (And.intro ?_ trivial)
+  next => rw [State.cntxt_with_pc, State.writeCntxt_cntxt]
+  next => rw [State.special_with_pc, State.writeCntxt_other _ _ CsrReg.extns (by decide)]
 
 
--- An interrupt that returns immediately restores RSCRATCH0, RSCRATCH1, FLAGS, PRIVS, and the
--- program counter, so an empty interrupt handler is transparent
-theorem interrupt_transparent (q : State) (hwf : q.WF) (hv : q.intVectorReadable) :
+-- A JMP to RETSC leaves the system call context
+theorem retsc_leaves_context (q : State) (hu : q.userMode = false)
+    (hs : q.inSyscall = true) (hi : q.inInterrupt = false) :
+    (executeJmpCsr q CsrReg.retsc CmpFlag.always).inSyscall = false := by
+  have hr := retsc_leaves_syscall_context q hu hs hi
+  simp only [State.inSyscall, hr.2.1, hr.1, CsrCntxt.applyWrite]
+  cases (CsrExtns.dec (q.special CsrReg.extns)).syscall <;> simp
+
+
+-- Under the Privilege Extension a JMP to RETSC restores exactly the ring bit held in RingSc
+theorem retsc_restores_ring (q : State) (hu : q.userMode = false)
+    (hs : q.inSyscall = true) (hi : q.inInterrupt = false)
+    (h : (CsrExtns.dec (q.special CsrReg.extns)).privilege = true) :
+    (executeJmpCsr q CsrReg.retsc CmpFlag.always).cntxt.ring = q.cntxt.ringSc := by
+  simp [(retsc_leaves_syscall_context q hu hs hi).1, CsrCntxt.applyWrite, h]
+
+
+-- A JMP to RETSC leaves the ring bit alone while the Privilege Extension is disabled
+theorem retsc_preserves_ring_when_privilege_disabled (q : State) (hu : q.userMode = false)
+    (hs : q.inSyscall = true) (hi : q.inInterrupt = false)
+    (h : (CsrExtns.dec (q.special CsrReg.extns)).privilege = false) :
+    (executeJmpCsr q CsrReg.retsc CmpFlag.always).cntxt.ring = q.cntxt.ring := by
+  simp [(retsc_leaves_syscall_context q hu hs hi).1, CsrCntxt.applyWrite, h]
+
+
+-- An interrupt that returns immediately restores RSCRATCH0, RSCRATCH1, FLAGS, the ring bit, and the
+-- program counter, and leaves the interrupt context, so an empty interrupt handler is transparent to
+-- the code it preempted. What the round trip does change is the saved state (RETIR, RSCIR, FlagsIr,
+-- RingIr) and PendIr, which the entry clears (interrupt_saves_state).
+theorem interrupt_transparent (q : State) (hwf : q.WF) (hv : q.intVectorReadable)
+    (hI : (CsrExtns.dec (q.special CsrReg.extns)).interrupt = true) :
     let q' := executeJmpCsr q.interrupt CsrReg.retir CmpFlag.always
     q'.register GpReg.rscratch0 = q.register GpReg.rscratch0
       /\ q'.register GpReg.rscratch1 = q.register GpReg.rscratch1
       /\ q'.special CsrReg.flags = q.special CsrReg.flags
-      /\ q'.special CsrReg.privs = q.special CsrReg.privs
+      /\ q'.cntxt.ring = q.cntxt.ring
       /\ q'.pc = q.pc
       /\ q'.inInterrupt = false := by
-  have h : q.readVector 0xFFF8 = Except.ok q.intVector := hv
-  have hin : q.interrupt.inInterrupt = true := by simp only [State.interrupt, h]
+  have hs := interrupt_saves_state q hv
+  have hin : q.interrupt.inInterrupt = true := by
+    simp only [State.inInterrupt, interrupt_extns, hs.2.2, CsrCntxt.applyWrite, hI]
+    simp
   have hr := retir_restores q.interrupt (interrupt_enters_machine_mode q) hin
-  have hir : q.interrupt.intRscratch
-      = q.register GpReg.rscratch0 ++ q.register GpReg.rscratch1 := by
-    simp only [State.interrupt, h]
-  have hif : q.interrupt.intFlags = q.special CsrReg.flags := by simp only [State.interrupt, h]
-  have hfl : (CsrFlags.dec (q.special CsrReg.flags)).enc = q.special CsrReg.flags :=
-    CsrFlags.enc_dec (q.special CsrReg.flags) (hwf.csrMasked CsrReg.flags)
+  have hfl : ((q.special CsrReg.flags).extractLsb' 0 4).setWidth 16 = q.special CsrReg.flags := by
+    have hm := hwf.csrMasked CsrReg.flags
+    simp only [CsrReg.writeMask] at hm
+    bv_decide
   refine And.intro ?_ (And.intro ?_ (And.intro ?_ (And.intro ?_
-    (And.intro ?_ hr.2.2.2.2.2))))
+    (And.intro ?_ (retir_leaves_interrupt_context _ (interrupt_enters_machine_mode q) hin)))))
   next =>
-    rw [hr.1, hir]
+    rw [hr.1, hs.1]
     bv_decide
   next =>
-    rw [hr.2.1, hir]
+    rw [hr.2.1, hs.1]
     bv_decide
-  next => rw [hr.2.2.1, hif, hfl]
   next =>
-    rw [hr.2.2.2.1]
-    exact interrupt_privs_round_trip q hwf hv
+    rw [hr.2.2.1, hs.2.2]
+    simp only [CsrCntxt.applyWrite, hI, ite_true]
+    rw [hfl]
+    exact CsrFlags.enc_dec (q.special CsrReg.flags) (hwf.csrMasked CsrReg.flags)
   next =>
-    rw [hr.2.2.2.2.1]
+    rw [hr.2.2.2.1, interrupt_extns, hs.2.2]
+    simp only [CsrCntxt.applyWrite, hI]
+    cases (CsrExtns.dec (q.special CsrReg.extns)).privilege <;> simp
+  next =>
+    rw [hr.2.2.2.2.2.2]
     exact interrupt_saves_preempted_pc q hv
 
 
--- A SYSCALL in a system call or interrupt context raises an improper system call fault
+-- A SYSCALL in a system call or interrupt context raises an improper system call fault, which
+-- reports the raw CNTXT context bits
 theorem no_nested_syscall (q : State) (rs : GpReg)
     (h : q.inSyscall = true \/ q.inInterrupt = true) :
-    executeSyscall q rs = q.fault (CsrCause.improperSystemCall q.inSyscall q.inInterrupt) := by
+    executeSyscall q rs = q.fault (CsrCause.improperSystemCall q.cntxt.inSc q.cntxt.inIr) := by
   cases h with
   | inl he => simp [executeSyscall, he]
   | inr he => simp [executeSyscall, he]
 
 
--- An interrupt cannot be taken from an interrupt context
-theorem no_nested_interrupt (q : State) (h : q.inInterrupt = true) : q.canInterrupt = false := by
-  simp [State.canInterrupt, h]
+-- Being in an interrupt context only counts while the Interrupt Extension is enabled, so a set
+-- InIr does not stop a SYSCALL while the extension is disabled (CX-17)
+theorem inInterrupt_of_interrupt_disabled (q : State)
+    (h : (CsrExtns.dec (q.special CsrReg.extns)).interrupt = false) : q.inInterrupt = false := by
+  simp [State.inInterrupt, h]
+
+
+theorem syscall_ignores_inIr_when_interrupt_disabled (q : State) (rs : GpReg)
+    (hI : (CsrExtns.dec (q.special CsrReg.extns)).interrupt = false)
+    (hs : q.inSyscall = false) (hpc : q.pc < 0xFFFE#16) (hv : q.syscallVectorReadable) :
+    (executeSyscall q rs).pc = q.syscallVector :=
+  syscall_jumps_to_vector q rs hs (inInterrupt_of_interrupt_disabled q hI) hpc hv
 
 
 -- A JMP to RETSC outside a system call context, or inside an interrupt context, raises an improper
@@ -862,7 +992,7 @@ theorem no_nested_interrupt (q : State) (h : q.inInterrupt = true) : q.canInterr
 theorem retsc_improper_context (q : State) (hu : q.userMode = false)
     (h : q.inSyscall = false \/ q.inInterrupt = true) :
     executeJmpCsr q CsrReg.retsc CmpFlag.always
-      = q.fault (CsrCause.improperReturnContext q.inSyscall q.inInterrupt CsrReg.retsc) := by
+      = q.fault (CsrCause.improperReturnContext q.cntxt.inSc q.cntxt.inIr CsrReg.retsc) := by
   cases h with
   | inl he => simp [executeJmpCsr, hu, he]
   | inr he => simp [executeJmpCsr, hu, he]
@@ -871,50 +1001,8 @@ theorem retsc_improper_context (q : State) (hu : q.userMode = false)
 -- A JMP to RETIR outside an interrupt context raises an improper return context fault
 theorem retir_improper_context (q : State) (hu : q.userMode = false) (h : q.inInterrupt = false) :
     executeJmpCsr q CsrReg.retir CmpFlag.always
-      = q.fault (CsrCause.improperReturnContext q.inSyscall q.inInterrupt CsrReg.retir) := by
+      = q.fault (CsrCause.improperReturnContext q.cntxt.inSc q.cntxt.inIr CsrReg.retir) := by
   simp [executeJmpCsr, hu, h]
-
-
--- A JMP to RETSC from a system call context leaves the context, branches to RETSC, and restores
--- the saved PRIVS value through the automatic update, which is a no-op while the Privilege
--- Extension is disabled
-theorem retsc_leaves_syscall_context (q : State) (_hwf : q.WF) (hu : q.userMode = false)
-    (hs : q.inSyscall = true) (hi : q.inInterrupt = false) :
-    let q' := executeJmpCsr q CsrReg.retsc CmpFlag.always
-    q'.inSyscall = false
-      /\ q'.pc = q.special CsrReg.retsc
-      /\ q'.special CsrReg.privs = q.privsUpdate q.syscallPrivs &&& CsrReg.privs.writeMask := by
-  simp [executeJmpCsr, hu, hs, hi, State.writeSpecial, State.special, State.setCsr]
-
-
--- Under the Privilege Extension a JMP to RETSC restores exactly the ring bit the SYSCALL displaced
-theorem retsc_restores_privs (q : State) (hwf : q.WF) (hu : q.userMode = false)
-    (hs : q.inSyscall = true) (hi : q.inInterrupt = false)
-    (h : (CsrExtns.dec (q.special CsrReg.extns)).privilege = true) :
-    (executeJmpCsr q CsrReg.retsc CmpFlag.always).special CsrReg.privs
-      = q.syscallPrivs &&& CsrReg.privs.writeMask := by
-  rw [(retsc_leaves_syscall_context q hwf hu hs hi).2.2, privsUpdate_enabled q q.syscallPrivs h]
-
-
--- A JMP to RETSC leaves PRIVS alone while the Privilege Extension is disabled, so a handler which
--- disables the extension cannot return a set ring bit into a register the extension no longer
--- governs and have a later fault lose it
-theorem retsc_preserves_privs_when_extension_disabled (q : State) (hwf : q.WF)
-    (hu : q.userMode = false) (hs : q.inSyscall = true) (hi : q.inInterrupt = false)
-    (h : (CsrExtns.dec (q.special CsrReg.extns)).privilege = false) :
-    (executeJmpCsr q CsrReg.retsc CmpFlag.always).special CsrReg.privs
-      = q.special CsrReg.privs := by
-  rw [(retsc_leaves_syscall_context q hwf hu hs hi).2.2, privsUpdate_disabled q q.syscallPrivs h]
-  exact privs_mask_self q hwf
-
-
--- Taking an interrupt does not change whether the processor is in a system call context
-theorem interrupt_preserves_syscall_context (q : State) :
-    q.interrupt.inSyscall = q.inSyscall := by
-  simp only [State.interrupt]
-  split
-  next => rfl
-  next => exact (faultAt_preserves_context _ _ _).1
 
 
 -- Stepping a halted processor leaves it unchanged, so HALT is terminal and a halted processor does
@@ -933,29 +1021,125 @@ theorem halt_sets_halted (q : State) (rs : GpReg) (hu : q.userMode = false) :
   next => simp [executeHalt, hu, State.writeSpecial, State.special, State.setCsr]
 
 
--- Every step clears the pending interrupt flag, so pin activity that cannot be taken is discarded
--- rather than retained and the source has to reassert the pin
-theorem step_clears_int_pending (q : State) (h : q.halted = false) :
-    (step q).intPending = false := by
-  simp only [step, h]
+/-
+Interrupt masking and the PendIr latch.
+-/
+
+
+-- Executing an instruction never changes PendIr, so only taking an interrupt (or discarding one on
+-- an unreadable vector) and the interrupt pin itself reach it
+theorem decodeAndExecute_pendIr (q : State) :
+    (decodeAndExecute q).cntxt.pendIr = q.cntxt.pendIr := by
+  simp only [decodeAndExecute, executeHalt, executeSyscall, executeAdd, executeAdc, executeSub,
+             executeSbb, executeAnd, executeOr, executeXor, executeRrc, executeSet, executeLd,
+             executeSt, executeRsr, executeWsr, executeJal, executeJmp, executeJmpCsr]
+  repeat (any_goals split)
+  all_goals
+    simp only [State.next_pendIr, State.fault_pendIr, State.faultAt_pendIr, State.writeReg_cntxt,
+               State.writeFlags_cntxt, State.writeMem_cntxt, State.writeSpecial_pendIr,
+               State.writeCntxt_pendIr, State.cntxt_with_pc, State.cntxt_with_halted]
+
+
+theorem execute_pendIr (q : State) : (execute q).cntxt.pendIr = q.cntxt.pendIr := by
+  simp only [execute]
   split
-  next hc => simp at hc
+  next => exact State.fault_pendIr q _
+  next => exact decodeAndExecute_pendIr q
+
+
+-- A pending interrupt which cannot be taken stays pending across a step, rather than being
+-- discarded, so it is taken as soon as interrupts are unmasked (CX-06)
+theorem step_preserves_pendIr_when_masked (q : State)
+    (hm : (q.cntxt.pendIr && q.canInterrupt) = false) :
+    (step q).cntxt.pendIr = q.cntxt.pendIr := by
+  simp only [step]
+  split
+  next => rfl
   next =>
-    split
-    next =>
-      simp only [State.interrupt]
-      split
-      next => rfl
-      next => exact (State.faultAt_int_frame _ _ _).1
-    next => rw [(execute_int_frame _).1]
+    rw [hm]
+    exact execute_pendIr q
 
 
--- A pending interrupt is taken before the next instruction is fetched or executed, so an
--- instruction that would have faulted raises its fault only after the interrupt returns
+-- Taking an interrupt clears PendIr, whether it enters the handler or discards the interrupt on a
+-- vector it cannot read
+theorem interrupt_clears_pendIr (q : State) : q.interrupt.cntxt.pendIr = false := by
+  cases h : q.readVector 0xFFF8 with
+  | error c =>
+    rw [interrupt_vector_unreadable_faults q c h, State.faultAt_pendIr, State.setPendIr_cntxt]
+  | ok t => simp [(interrupt_saves_state q (intVectorReadable_of_ok q t h)).2.2]
+
+
+-- An interrupt discarded on an unreadable vector cannot be taken again by the fault handler that
+-- follows, so the processor does not livelock (CX-11)
+theorem interrupt_vector_fault_no_livelock (q : State) :
+    (q.interrupt.cntxt.pendIr && q.interrupt.canInterrupt) = false := by
+  rw [interrupt_clears_pendIr]
+  rfl
+
+
+-- A pin edge on a halted processor, or with the Interrupt Extension disabled, is discarded (CX-12)
+theorem assertPin_noop_when_halted_or_disabled (q : State)
+    (h : q.halted = true \/ (CsrExtns.dec (q.special CsrReg.extns)).interrupt = false) :
+    q.assertPin = q := by
+  cases h with
+  | inl hh => simp [State.assertPin, hh]
+  | inr hi => simp [State.assertPin, hi]
+
+
+-- Otherwise a pin edge sets PendIr and changes nothing else in CNTXT
+theorem assertPin_sets_pendIr (q : State) (hh : q.halted = false)
+    (hi : (CsrExtns.dec (q.special CsrReg.extns)).interrupt = true) :
+    q.assertPin.cntxt = { q.cntxt with pendIr := true } := by
+  simp [State.assertPin, hh, hi, State.setPendIr_cntxt]
+
+
+-- Clearing EnIr masks interrupts (CX-06, CX-08)
+theorem enIr_clear_masks (q : State) (h : q.cntxt.enIr = false) : q.canInterrupt = false := by
+  simp [State.canInterrupt, h]
+
+
+-- Disabling the Interrupt Extension masks interrupts
+theorem interrupt_disabled_masks (q : State)
+    (h : (CsrExtns.dec (q.special CsrReg.extns)).interrupt = false) : q.canInterrupt = false := by
+  simp [State.canInterrupt, h]
+
+
+-- An interrupt cannot be taken from an interrupt context
+theorem no_nested_interrupt (q : State) (h : q.inInterrupt = true) : q.canInterrupt = false := by
+  simp only [State.inInterrupt, Bool.and_eq_true] at h
+  simp [State.canInterrupt, h.2]
+
+
+-- A pending interrupt is taken at the first boundary where it is not masked, before the next
+-- instruction is fetched or executed, so an instruction that would have faulted raises its fault
+-- only after the interrupt returns. Since step decides this from the state it is given, an
+-- instruction that unmasks interrupts is followed directly by the interrupt (CX-07).
 theorem interrupt_preempts_instruction (q : State) (h : q.halted = false)
-    (hp : q.intPending = true) (hc : q.canInterrupt = true) :
+    (hp : q.cntxt.pendIr = true) (hc : q.canInterrupt = true) :
     step q = q.interrupt := by
   simp [step, h, hp, hc]
+
+
+-- Reset leaves interrupts disabled, so nothing is taken until software sets EnIr (CX-01)
+theorem reset_masks_interrupts (bytes : ByteArray) (extns : SpecWord) (map : MemMap) :
+    (State.first bytes extns map).canInterrupt = false :=
+  enIr_clear_masks _ (State.first_contexts bytes extns map).2.2.1
+
+
+-- A RETI with an interrupt pending and interrupts enabled is followed directly by the next
+-- interrupt, with RETIR set to the address the RETI returned to (CX-09)
+theorem tail_chain_after_reti (q : State) (hu : q.userMode = false) (hi : q.inInterrupt = true)
+    (hh : q.halted = false) (hp : q.cntxt.pendIr = true) (he : q.cntxt.enIr = true) :
+    let q' := executeJmpCsr q CsrReg.retir CmpFlag.always
+    step q' = q'.interrupt /\ q'.pc = q.special CsrReg.retir := by
+  have hr := retir_restores q hu hi
+  have hI : (CsrExtns.dec (q.special CsrReg.extns)).interrupt = true := by
+    simp only [State.inInterrupt, Bool.and_eq_true] at hi
+    exact hi.1
+  refine And.intro ?_ hr.2.2.2.2.2.2
+  refine interrupt_preempts_instruction _ (by rw [hr.2.2.2.2.2.1]; exact hh) ?_ ?_
+  next => simp [hr.2.2.2.1, CsrCntxt.applyWrite, hp]
+  next => simp [State.canInterrupt, hr.2.2.2.2.1, hr.2.2.2.1, CsrCntxt.applyWrite, hI, he]
 
 
 end MisaSpec

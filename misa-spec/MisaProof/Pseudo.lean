@@ -50,7 +50,8 @@ theorem clr_zeroes_flags (q : State) (hwf : q.WF) :
   split
   next hg => simp [CsrReg.userWritable] at hg
   next =>
-    rw [State.next_flags, State.writeSpecial_self q CsrReg.flags _ (by decide), hwf.zeroReg]
+    rw [State.next_flags, State.writeSpecial_self q CsrReg.flags _ (by decide) (by decide),
+        hwf.zeroReg]
     simp [CsrReg.writeMask] <;> bv_decide
 
 
@@ -340,9 +341,11 @@ theorem rsr_aliased_dest (q : State) (rd : GpReg) (csr : CsrReg)
 
 -- A WSR writes RS1 into the high byte and RS2 into the low byte of its special register, masked by
 -- that register's write mask. The program counter bound is needed because a PC overflow would
--- record CAUSE, PRIVS, and FAULT over the write.
+-- record CAUSE, CNTXT, and FAULT over the write. EXTNS and CNTXT are excluded because a write to
+-- either keeps some of the bits it already holds.
 theorem wsr_joins_registers (q : State) (rs1 : GpReg) (rs2 : GpReg) (csr : CsrReg)
-    (hu : q.userMode = false) (he : Ne csr CsrReg.extns) (hpc : q.pc < 0xFFFE#16) :
+    (hu : q.userMode = false) (he : Ne csr CsrReg.extns) (hc : Ne csr CsrReg.cntxt)
+    (hpc : q.pc < 0xFFFE#16) :
     (executeWsr q rs1 rs2 csr).special csr
       = (q.register rs1 ++ q.register rs2) &&& csr.writeMask := by
   simp only [executeWsr]
@@ -355,13 +358,14 @@ theorem wsr_joins_registers (q : State) (rs1 : GpReg) (rs2 : GpReg) (csr : CsrRe
       rw [State.writeSpecial_pc]
       exact hpc
     rw [next_special_of_lt _ csr hpw]
-    exact State.writeSpecial_self q csr _ he
+    exact State.writeSpecial_self q csr _ he hc
 
 
--- A WSR naming a register other than EXTNS and PRIVS cannot leave Machine Mode, since neither the
--- written register nor the increment can reach PRIVS
+-- A Machine Mode WSR naming a register other than EXTNS and CNTXT cannot leave Machine Mode, since
+-- neither the written register nor the increment can reach the ring bit. A WSR to CNTXT can, since
+-- that is how Machine Mode software enters User Mode.
 theorem wsr_preserves_userMode (q : State) (rs1 : GpReg) (rs2 : GpReg) (csr : CsrReg)
-    (hu : q.userMode = false) (he : Ne csr CsrReg.extns) (hp : Ne csr CsrReg.privs)
+    (hu : q.userMode = false) (he : Ne csr CsrReg.extns) (hp : Ne csr CsrReg.cntxt)
     (hpc : q.pc < 0xFFFE#16) :
     (executeWsr q rs1 rs2 csr).userMode = false := by
   simp only [executeWsr]
@@ -373,10 +377,10 @@ theorem wsr_preserves_userMode (q : State) (rs1 : GpReg) (rs2 : GpReg) (csr : Cs
     have hpw : (q.writeSpecial csr (q.register rs1 ++ q.register rs2)).pc < 0xFFFE#16 := by
       rw [State.writeSpecial_pc]
       exact hpc
-    simp only [State.userMode]
-    rw [next_special_of_lt _ CsrReg.extns hpw, next_special_of_lt _ CsrReg.privs hpw,
+    simp only [State.userMode, State.cntxt]
+    rw [next_special_of_lt _ CsrReg.extns hpw, next_special_of_lt _ CsrReg.cntxt hpw,
         State.writeSpecial_other q csr CsrReg.extns _ (Ne.symm he),
-        State.writeSpecial_other q csr CsrReg.privs _ (Ne.symm hp)]
+        State.writeSpecial_other q csr CsrReg.cntxt _ (Ne.symm hp)]
     exact hu
 
 
@@ -384,7 +388,7 @@ theorem wsr_preserves_userMode (q : State) (rs1 : GpReg) (rs2 : GpReg) (csr : Cs
 -- register's write mask, which fixes the operand order of both instructions
 theorem wsr_rsr_roundtrip (q : State) (rs1 : GpReg) (rs2 : GpReg) (rd1 : GpReg) (rd2 : GpReg)
     (csr : CsrReg)
-    (hu : q.userMode = false) (he : Ne csr CsrReg.extns)
+    (hu : q.userMode = false) (he : Ne csr CsrReg.extns) (hc : Ne csr CsrReg.cntxt)
     (hrd1 : Ne rd1 GpReg.r0) (hrd2 : Ne rd2 GpReg.r0) (hrd : Ne rd1 rd2)
     (hpc : q.pc < 0xFFF0#16) :
     let q1 := executeWsr q rs1 rs2 csr
@@ -394,20 +398,21 @@ theorem wsr_rsr_roundtrip (q : State) (rs1 : GpReg) (rs2 : GpReg) (rd1 : GpReg) 
   have hpc' : q.pc < 0xFFFE#16 := by bv_decide
   have h1 : (executeWsr q rs1 rs2 csr).special csr
       = (q.register rs1 ++ q.register rs2) &&& csr.writeMask :=
-    wsr_joins_registers q rs1 rs2 csr hu he hpc'
+    wsr_joins_registers q rs1 rs2 csr hu he hc hpc'
   -- the read back cannot fault: either the register is readable from User Mode, or the write
   -- cannot have left Machine Mode
   have hguard : ((executeWsr q rs1 rs2 csr).userMode && !csr.userReadable) = false := by
     cases csr
     case extns => exact absurd rfl he
+    case cntxt => exact absurd rfl hc
     case saddr => simp [CsrReg.userReadable]
     case raddr => simp [CsrReg.userReadable]
     case flags => simp [CsrReg.userReadable]
-    case privs => simp [CsrReg.userReadable]
     case cause => rw [wsr_preserves_userMode q rs1 rs2 CsrReg.cause hu he (by decide) hpc']; rfl
     case fault => rw [wsr_preserves_userMode q rs1 rs2 CsrReg.fault hu he (by decide) hpc']; rfl
     case retsc => rw [wsr_preserves_userMode q rs1 rs2 CsrReg.retsc hu he (by decide) hpc']; rfl
     case retir => rw [wsr_preserves_userMode q rs1 rs2 CsrReg.retir hu he (by decide) hpc']; rfl
+    case rscir => rw [wsr_preserves_userMode q rs1 rs2 CsrReg.rscir hu he (by decide) hpc']; rfl
     case mpucf => rw [wsr_preserves_userMode q rs1 rs2 CsrReg.mpucf hu he (by decide) hpc']; rfl
   simp only [executeRsr]
   split

@@ -33,6 +33,18 @@ theorem State.mpuWindow_of (q : State) (q' : State) (h : q.WF)
   exact h.mpuWindow
 
 
+-- Well-formedness constrains only the registers, the special registers, the cached comparisons,
+-- and the region registers, so an update leaving those four alone preserves it
+theorem State.wf_of_fields (q : State) (q' : State) (h : q.WF)
+    (hr : q'.regs = q.regs) (hs : q'.csrs = q.csrs) (hc : q'.check = q.check)
+    (hm : q'.mpu = q.mpu) : q'.WF := by
+  constructor
+  next => simp only [State.register, hr]; exact h.zeroReg
+  next => intro c; simp only [State.special, hs]; exact h.csrMasked c
+  next => intro f; simp only [hc, State.special, hs]; exact h.checkSync f
+  next => simp only [State.special, State.mpuRegion, hs, hm]; exact h.mpuWindow
+
+
 -- A register write to R0 leaves the state unchanged
 theorem State.writeReg_r0 (q : State) (v : DataWord) : q.writeReg GpReg.r0 v = q := rfl
 
@@ -54,18 +66,27 @@ theorem State.writeReg_other (q : State) (r : GpReg) (r' : GpReg) (v : DataWord)
   all_goals simp [State.writeReg, he]
 
 
--- A special register write other than to EXTNS is readable back masked by its write mask
+-- A special register write other than to EXTNS or CNTXT is readable back masked by its write mask
 theorem State.writeSpecial_self (q : State) (c : CsrReg) (v : SpecWord)
-    (hd : Ne c CsrReg.extns) :
+    (hd : Ne c CsrReg.extns) (hc : Ne c CsrReg.cntxt) :
     (q.writeSpecial c v).special c = v &&& c.writeMask := by
   cases c
   case extns => exact absurd rfl hd
+  case cntxt => exact absurd rfl hc
   case flags =>
     have hm : (v &&& CsrReg.flags.writeMask) &&& ~~~ CsrReg.flags.writeMask = 0x0000#16 := by
       simp only [CsrReg.writeMask]
       bv_decide
     simp [State.writeSpecial, CsrFlags.enc_dec _ hm]
   all_goals simp [State.writeSpecial]
+
+
+-- A write to CNTXT merges into the old value only the bits the enabled extensions make writable
+theorem State.writeSpecial_cntxt (q : State) (v : SpecWord) :
+    (q.writeSpecial CsrReg.cntxt v).special CsrReg.cntxt
+      = CsrCntxt.merge (q.special CsrReg.cntxt) (v &&& CsrReg.cntxt.writeMask)
+          (CsrExtns.dec (q.special CsrReg.extns)) := by
+  simp [State.writeSpecial]
 
 
 -- A special register write leaves every other special register unchanged
@@ -99,8 +120,13 @@ theorem State.writeSpecial_masked (q : State) (c : CsrReg) (c' : CsrReg) (v : Sp
       next => simp [CsrReg.writeMask] <;> bv_decide
       next => exact h.csrMasked CsrReg.extns
     case neg =>
-      rw [State.writeSpecial_self q c v he]
-      cases c <;> (simp only [CsrReg.writeMask]; bv_decide)
+      by_cases hn : c = CsrReg.cntxt
+      case pos =>
+        rw [hn, State.writeSpecial_cntxt]
+        exact CsrCntxt.merge_masked _ _ _ (h.csrMasked CsrReg.cntxt)
+      case neg =>
+        rw [State.writeSpecial_self q c v he hn]
+        cases c <;> (simp only [CsrReg.writeMask]; bv_decide)
 
 
 -- A flags write updates the cached check function to agree with the new FLAGS value
@@ -130,66 +156,35 @@ theorem State.writeReg_special (q : State) (r : GpReg) (v : DataWord) (c : CsrRe
   cases r <;> rfl
 
 
--- A register write leaves the interrupt save slots, the system call slot, and the pending
--- interrupt flag unchanged
-theorem State.writeReg_int_frame (q : State) (r : GpReg) (v : DataWord) :
-    (q.writeReg r v).intPending = q.intPending
-      /\ (q.writeReg r v).intRscratch = q.intRscratch
-      /\ (q.writeReg r v).intFlags = q.intFlags
-      /\ (q.writeReg r v).intPrivs = q.intPrivs
-      /\ (q.writeReg r v).syscallPrivs = q.syscallPrivs := by
-  cases r <;> exact And.intro rfl (And.intro rfl (And.intro rfl (And.intro rfl rfl)))
+-- A processor update of CNTXT sets each field only if every extension the field belongs to is
+-- enabled, and never changes PendIr
+theorem State.writeCntxt_cntxt (q : State) (f : CsrCntxt -> CsrCntxt) :
+    (q.writeCntxt f).cntxt
+      = CsrCntxt.applyWrite q.cntxt (f q.cntxt) (CsrExtns.dec (q.special CsrReg.extns)) := by
+  simp only [State.writeCntxt, State.cntxt]
+  rw [State.writeSpecial_cntxt]
+  exact CsrCntxt.dec_merge _ _ _
 
 
--- A special register write leaves the interrupt save slots, the system call slot, and the pending
--- interrupt flag unchanged
-theorem State.writeSpecial_int_frame (q : State) (c : CsrReg) (v : SpecWord) :
-    (q.writeSpecial c v).intPending = q.intPending
-      /\ (q.writeSpecial c v).intRscratch = q.intRscratch
-      /\ (q.writeSpecial c v).intFlags = q.intFlags
-      /\ (q.writeSpecial c v).intPrivs = q.intPrivs
-      /\ (q.writeSpecial c v).syscallPrivs = q.syscallPrivs := by
-  cases c
-  case extns =>
-    simp only [State.writeSpecial]
-    split
-    all_goals exact And.intro rfl (And.intro rfl (And.intro rfl (And.intro rfl rfl)))
-  all_goals exact And.intro rfl (And.intro rfl (And.intro rfl (And.intro rfl rfl)))
+-- A processor update of CNTXT leaves every other special register unchanged
+theorem State.writeCntxt_other (q : State) (f : CsrCntxt -> CsrCntxt) (c : CsrReg)
+    (h : Ne c CsrReg.cntxt) :
+    (q.writeCntxt f).special c = q.special c :=
+  State.writeSpecial_other q CsrReg.cntxt c _ h
 
 
--- Taking a fault leaves the interrupt save slots, the system call slot, and the pending interrupt
--- flag unchanged, on both of the paths a fault can take
-theorem State.faultAt_int_frame (q : State) (c : CsrCause) (loc : AddrWord) :
-    (q.faultAt c loc).intPending = q.intPending
-      /\ (q.faultAt c loc).intRscratch = q.intRscratch
-      /\ (q.faultAt c loc).intFlags = q.intFlags
-      /\ (q.faultAt c loc).intPrivs = q.intPrivs
-      /\ (q.faultAt c loc).syscallPrivs = q.syscallPrivs := by
-  simp only [State.faultAt]
-  split
-  all_goals exact And.intro rfl (And.intro rfl (And.intro rfl (And.intro rfl rfl)))
+-- Setting or clearing PendIr changes no other CNTXT field
+theorem State.setPendIr_cntxt (q : State) (b : Bool) :
+    (q.setPendIr b).cntxt = { q.cntxt with pendIr := b } := by
+  simp only [State.setPendIr, State.cntxt, State.special_setCsr]
+  exact CsrCntxt.dec_pendIr _ _
 
 
-theorem State.fault_int_frame (q : State) (c : CsrCause) :
-    (q.fault c).intPending = q.intPending
-      /\ (q.fault c).intRscratch = q.intRscratch
-      /\ (q.fault c).intFlags = q.intFlags
-      /\ (q.fault c).intPrivs = q.intPrivs
-      /\ (q.fault c).syscallPrivs = q.syscallPrivs :=
-  State.faultAt_int_frame q c q.pc
-
-
--- Advancing the program counter leaves the interrupt save slots, the system call slot, and the
--- pending interrupt flag unchanged, whether or not it overflows into a fault
-theorem State.next_int_frame (q : State) :
-    (State.next q).intPending = q.intPending
-      /\ (State.next q).intRscratch = q.intRscratch
-      /\ (State.next q).intFlags = q.intFlags
-      /\ (State.next q).intPrivs = q.intPrivs
-      /\ (State.next q).syscallPrivs = q.syscallPrivs := by
-  simp only [State.next, State.fault, State.faultAt, State.writeSpecial]
-  repeat (any_goals split)
-  all_goals exact And.intro rfl (And.intro rfl (And.intro rfl (And.intro rfl rfl)))
+-- Setting or clearing PendIr leaves every other special register unchanged
+theorem State.setPendIr_other (q : State) (b : Bool) (c : CsrReg) (h : Ne c CsrReg.cntxt) :
+    (q.setPendIr b).special c = q.special c := by
+  have he : Ne c.enc CsrReg.cntxt.enc := fun hEq => h (CsrReg.enc_inj c CsrReg.cntxt hEq)
+  simp [State.setPendIr, he]
 
 
 -- A register write leaves memory unchanged
@@ -274,12 +269,12 @@ theorem State.next_check (q : State) (cmp : CmpFlag) :
 
 
 -- Advancing the program counter leaves FLAGS unchanged, since the fault it can raise records only
--- CAUSE, PRIVS, and FAULT
+-- CAUSE, CNTXT, and FAULT
 theorem State.next_flags (q : State) :
     (State.next q).special CsrReg.flags = q.special CsrReg.flags := by
   simp only [State.next, State.fault, State.faultAt]
   repeat (any_goals split)
-  all_goals simp [State.writeSpecial, State.special, State.setCsr, CsrReg.enc]
+  all_goals simp [State.writeCntxt, State.writeSpecial, State.special, State.setCsr, CsrReg.enc]
 
 
 -- A register write preserves well-formedness, since a write naming R0 is dropped
@@ -361,6 +356,34 @@ theorem State.writeMem_wf (q : State) (a : AddrWord) (v : DataWord) (h : q.WF) :
     mpuWindow := h.mpuWindow }
 
 
+-- A processor update of CNTXT preserves well-formedness, since it is a special register write
+theorem State.writeCntxt_wf (q : State) (f : CsrCntxt -> CsrCntxt) (h : q.WF) :
+    (q.writeCntxt f).WF :=
+  State.writeSpecial_wf q CsrReg.cntxt _ h
+
+
+-- Setting or clearing PendIr preserves well-formedness
+theorem State.setPendIr_wf (q : State) (b : Bool) (h : q.WF) : (q.setPendIr b).WF := by
+  constructor
+  next => exact h.zeroReg
+  next =>
+    intro c
+    by_cases hc : c = CsrReg.cntxt
+    case pos =>
+      have hm := h.csrMasked CsrReg.cntxt
+      subst hc
+      simp only [State.setPendIr, State.special_setCsr, CsrReg.writeMask] at *
+      cases b <;> simp <;> bv_decide
+    case neg =>
+      rw [State.setPendIr_other q b c hc]
+      exact h.csrMasked c
+  next =>
+    intro f
+    rw [State.setPendIr_other q b CsrReg.flags (by decide)]
+    exact h.checkSync f
+  next => exact State.mpuWindow_of q _ h (State.setPendIr_other q b _ (by decide)) (fun _ => rfl)
+
+
 -- Taking a fault preserves well-formedness, whether it enters the handler or halts on a fault
 -- vector it cannot read
 theorem State.faultAt_wf (q : State) (c : CsrCause) (loc : AddrWord) (h : q.WF) :
@@ -368,14 +391,14 @@ theorem State.faultAt_wf (q : State) (c : CsrCause) (loc : AddrWord) (h : q.WF) 
   cases hv : q.readVector 0xFFFC with
   | error c' =>
     have h1 := State.writeSpecial_wf q CsrReg.cause c'.enc h
-    have h2 := State.writeSpecial_wf _ CsrReg.privs (q.privsUpdate 0x0000) h1
+    have h2 := State.writeCntxt_wf _ (fun c => { c with ring := false }) h1
     have h3 := State.writeSpecial_wf _ CsrReg.fault 0xFFFC h2
     simp only [State.faultAt, hv]
     exact { zeroReg := h3.zeroReg, csrMasked := h3.csrMasked, checkSync := h3.checkSync,
             mpuWindow := h3.mpuWindow }
   | ok t     =>
     have h1 := State.writeSpecial_wf q CsrReg.cause c.enc h
-    have h2 := State.writeSpecial_wf _ CsrReg.privs (q.privsUpdate 0x0000) h1
+    have h2 := State.writeCntxt_wf _ (fun c => { c with ring := false }) h1
     have h3 := State.writeSpecial_wf _ CsrReg.fault loc h2
     simp only [State.faultAt, hv]
     exact { zeroReg := h3.zeroReg, csrMasked := h3.csrMasked, checkSync := h3.checkSync,
@@ -401,14 +424,16 @@ theorem State.interrupt_wf (q : State) (h : q.WF) : q.interrupt.WF := by
   simp only [State.interrupt]
   split
   next =>
-    have h1 := State.writeSpecial_wf q CsrReg.retir q.pc h
-    have h2 := State.writeSpecial_wf _ CsrReg.privs (q.privsUpdate 0x0000) h1
-    exact { zeroReg := h2.zeroReg, csrMasked := h2.csrMasked, checkSync := h2.checkSync,
-            mpuWindow := h2.mpuWindow }
-  next =>
-    exact State.faultAt_wf _ _ _
-      { zeroReg := h.zeroReg, csrMasked := h.csrMasked, checkSync := h.checkSync,
-        mpuWindow := h.mpuWindow }
+    have h1 := State.writeCntxt_wf q (fun c =>
+      { c with ringIr := c.ring, ring := false,
+               flagsIr := (q.special CsrReg.flags).extractLsb' 0 4, inIr := true }) h
+    have h2 := State.setPendIr_wf _ false h1
+    have h3 := State.writeSpecial_wf _ CsrReg.rscir
+      (q.register GpReg.rscratch0 ++ q.register GpReg.rscratch1) h2
+    have h4 := State.writeSpecial_wf _ CsrReg.retir q.pc h3
+    exact { zeroReg := h4.zeroReg, csrMasked := h4.csrMasked, checkSync := h4.checkSync,
+            mpuWindow := h4.mpuWindow }
+  next => exact State.faultAt_wf _ _ _ (State.setPendIr_wf q false h)
 
 
 -- The initialization steps produce a well-formed state
@@ -457,15 +482,29 @@ theorem State.first_unreadable_reset (bytes : ByteArray) (extns : SpecWord) (map
   simp only [State.first, State.start, h]
 
 
--- Reset starts outside any system call or interrupt context and discards pre-reset interrupt pin
--- activity, on both of the paths the reset vector read can take
+-- Reset clears CNTXT, on both of the paths the reset vector read can take: the processor starts in
+-- Machine Mode, outside any system call or interrupt context, with interrupts disabled and no
+-- interrupt pending
+theorem State.first_cntxt (bytes : ByteArray) (extns : SpecWord) (map : MemMap) :
+    (State.first bytes extns map).special CsrReg.cntxt = 0x0000#16 := by
+  have h0 : (State.init bytes extns map).csrs.get 0b1111#4 = 0x0000#16 := by
+    have h := csrsOfFn_get (fun c =>
+      if c.enc == CsrReg.extns.enc then extns &&& CsrReg.extns.writeMask else 0x0000#16)
+      CsrReg.cntxt
+    simpa [State.init, CsrReg.enc] using h
+  simp only [State.first, State.start, State.faultAt]
+  repeat (any_goals split)
+  all_goals
+    (simp [State.writeCntxt, State.writeSpecial, State.cntxt, State.special, State.setCsr,
+           CsrReg.enc, h0, CsrCntxt.merge, CsrCntxt.enc, CsrCntxt.dec] <;> bv_decide)
+
+
 theorem State.first_contexts (bytes : ByteArray) (extns : SpecWord) (map : MemMap) :
     (State.first bytes extns map).inSyscall = false
       /\ (State.first bytes extns map).inInterrupt = false
-      /\ (State.first bytes extns map).intPending = false := by
-  simp only [State.first, State.start, State.faultAt]
-  repeat (any_goals split)
-  all_goals exact And.intro rfl (And.intro rfl rfl)
+      /\ (State.first bytes extns map).cntxt.enIr = false
+      /\ (State.first bytes extns map).cntxt.pendIr = false := by
+  simp [State.inSyscall, State.inInterrupt, State.cntxt, State.first_cntxt, CsrCntxt.dec]
 
 
 -- Deserializing a state file produces a well-formed state, so a hand-written or corrupted file
@@ -495,18 +534,6 @@ theorem State.deserialize_wf (content : String) (q : State)
         intro f
         rfl
       next => simp [State.special, State.mpuRegion]
-
-
--- Well-formedness constrains only the registers, the special registers, the cached comparisons,
--- and the region registers, so an update leaving those four alone preserves it
-theorem State.wf_of_fields (q : State) (q' : State) (h : q.WF)
-    (hr : q'.regs = q.regs) (hs : q'.csrs = q.csrs) (hc : q'.check = q.check)
-    (hm : q'.mpu = q.mpu) : q'.WF := by
-  constructor
-  next => simp only [State.register, hr]; exact h.zeroReg
-  next => intro c; simp only [State.special, hs]; exact h.csrMasked c
-  next => intro f; simp only [hc, State.special, hs]; exact h.checkSync f
-  next => simp only [State.special, State.mpuRegion, hs, hm]; exact h.mpuWindow
 
 
 -- Executing a decoded instruction preserves well-formedness, because every instruction reaches
@@ -558,7 +585,7 @@ theorem State.step_wf (q : State) (h : q.WF) : (step q).WF := by
   next =>
     split
     next => exact State.interrupt_wf q h
-    next => exact State.execute_wf _ (State.wf_of_fields _ _ h rfl rfl rfl rfl)
+    next => exact State.execute_wf q h
 
 
 end MisaSpec

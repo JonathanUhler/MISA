@@ -93,7 +93,7 @@ theorem State.first_mpu_grants_nothing (bytes : ByteArray) (extns : SpecWord) (m
     intro i
     simp only [State.first, State.start, State.faultAt]
     repeat (any_goals split)
-    all_goals simp [State.init, State.mpuRegion, State.writeSpecial, State.setCsr]
+    all_goals simp [State.init, State.mpuRegion, State.writeCntxt, State.writeSpecial, State.setCsr]
   exact Mpu.caps_zero _ h a
 
 

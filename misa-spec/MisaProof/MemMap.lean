@@ -108,11 +108,11 @@ theorem step_caps (q : State) : (step q).caps = q.caps := by
 theorem runN_caps (pin : Nat -> Bool) (n : Nat) (q : State) :
     (State.runN pin n q).caps = q.caps := by
   induction n generalizing pin q with
-  | zero      => rfl
+  | zero      => exact State.applyPin_caps q (pin 0)
   | succ n ih =>
     simp only [State.runN]
-    rw [ih]
-    exact step_caps _
+    rw [ih, step_caps]
+    exact State.applyPin_caps q (pin 0)
 
 
 -- Reset installs the map the implementation was given, whether or not it could read the reset

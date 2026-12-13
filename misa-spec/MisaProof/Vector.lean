@@ -224,14 +224,29 @@ theorem step_preserves_vector_table (q : State) :
     rw [step_preserves_vectors q _ (by decide), step_preserves_vectors q _ (by decide)]
 
 
--- A run of n steps, where the pin argument supplies the pending interrupt flag ahead of each step.
--- Any interrupt schedule the driver's run loop can produce is one of these pin sequences. The loop
--- stops at a halted state and this does not, which costs nothing: a step of a halted state is a
--- fixpoint, so the extra steps change nothing.
+-- An interrupt pin assertion only reaches CNTXT, so it leaves memory and the memory map alone
+theorem State.applyPin_memory (q : State) (b : Bool) (a : AddrWord) :
+    (q.applyPin b).memory a = q.memory a := by
+  simp only [State.applyPin, State.assertPin, State.setPendIr]
+  repeat (any_goals split)
+  all_goals simp
+
+
+theorem State.applyPin_caps (q : State) (b : Bool) : (q.applyPin b).caps = q.caps := by
+  simp only [State.applyPin, State.assertPin, State.setPendIr]
+  repeat (any_goals split)
+  all_goals simp
+
+
+-- The state a run reaches after n steps, where the pin argument says whether the interrupt pin is
+-- asserted at each state. An assertion at state k models a pin edge during the transition into
+-- state k, so it is applied before state k is stepped, as the driver's run loop does. The loop
+-- stops at a halted state and this does not, which costs nothing: a step of a halted state and a
+-- pin assertion on one are both fixpoints, so the extra steps change nothing.
 def State.runN (pin : Nat -> Bool) (n : Nat) (q : State) : State :=
   match n with
-  | 0      => q
-  | n' + 1 => State.runN (fun k => pin (k + 1)) n' (step { q with intPending := pin 0 })
+  | 0      => q.applyPin (pin 0)
+  | n' + 1 => State.runN (fun k => pin (k + 1)) n' (step (q.applyPin (pin 0)))
 
 
 -- The reset vector table holds the same sixteen bytes after a run of any length under any
@@ -240,11 +255,12 @@ theorem runN_preserves_vectors (pin : Nat -> Bool) (n : Nat) (q : State) (a : Ad
     (h : inVectorTable a = true) :
     (State.runN pin n q).memory a = q.memory a := by
   induction n generalizing pin q with
-  | zero       => rfl
+  | zero       => exact State.applyPin_memory q (pin 0) a
   | succ n' ih =>
     simp only [State.runN]
-    rw [ih (fun k => pin (k + 1)) (step { q with intPending := pin 0 })]
-    exact step_preserves_vectors { q with intPending := pin 0 } a h
+    rw [ih (fun k => pin (k + 1)) (step (q.applyPin (pin 0))),
+        step_preserves_vectors (q.applyPin (pin 0)) a h]
+    exact State.applyPin_memory q (pin 0) a
 
 
 -- Every trap taken anywhere in a run therefore lands on the handler address the run started with

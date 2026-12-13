@@ -40,13 +40,11 @@ theorem extns_write_preserves_other_csrs (q : State) (v : SpecWord) (c : CsrReg)
   State.writeSpecial_other q CsrReg.extns c v h
 
 
--- A write to EXTNS does not change whether the processor is in a system call or interrupt context
-theorem extns_write_preserves_contexts (q : State) (v : SpecWord) :
-    (q.writeSpecial CsrReg.extns v).inSyscall = q.inSyscall
-      /\ (q.writeSpecial CsrReg.extns v).inInterrupt = q.inInterrupt := by
-  simp only [State.writeSpecial]
-  split
-  all_goals exact And.intro rfl rfl
+-- A write to EXTNS does not change CNTXT. Whether the processor is in a system call or interrupt
+-- context can still change, since a context only counts while its extension is enabled.
+theorem extns_write_preserves_cntxt (q : State) (v : SpecWord) :
+    (q.writeSpecial CsrReg.extns v).special CsrReg.cntxt = q.special CsrReg.cntxt :=
+  State.writeSpecial_other q CsrReg.extns CsrReg.cntxt v (by decide)
 
 
 -- An instruction word that decodes under some extension set decodes to an instruction available
@@ -77,8 +75,16 @@ theorem csr_availableUnder_monotone (csr : CsrReg) (e1 : CsrExtns) (e2 : CsrExtn
   cases csr
   case retsc => exact hle.2.1 h
   case retir => exact hle.2.2.2 h
-  case privs => exact hle.2.2.1 h
+  case rscir => exact hle.2.2.2 h
   case mpucf => exact hle.2.2.1 h
+  case cntxt =>
+    have hs := hle.2.1
+    have hp := hle.2.2.1
+    have hi := hle.2.2.2
+    simp only [CsrReg.availableUnder] at h |-
+    revert h hs hp hi
+    cases e1.syscall <;> cases e1.interrupt <;> cases e1.privilege <;>
+      cases e2.syscall <;> cases e2.interrupt <;> cases e2.privilege <;> simp
   all_goals rfl
 
 
@@ -130,13 +136,13 @@ theorem core_decode_no_syscall (w : InstWord) (i : Inst)
   all_goals rfl
 
 
--- No instruction word decodes to an instruction naming RETSC, RETIR, PRIVS, or MPUCF on a
+-- No instruction word decodes to an instruction naming RETSC, RETIR, RSCIR, MPUCF, or CNTXT on a
 -- core-only implementation
 theorem core_decode_no_extension_csr (w : InstWord) (i : Inst) (csr : CsrReg)
     (hd : Inst.decUnder w (CsrExtns.dec 0x0000#16) = some i)
     (hc : i.csrOperand = some csr) :
-    Ne csr CsrReg.retsc /\ Ne csr CsrReg.retir /\ Ne csr CsrReg.privs
-      /\ Ne csr CsrReg.mpucf := by
+    Ne csr CsrReg.retsc /\ Ne csr CsrReg.retir /\ Ne csr CsrReg.rscir
+      /\ Ne csr CsrReg.mpucf /\ Ne csr CsrReg.cntxt := by
   have hav := (decUnder_available w (CsrExtns.dec 0x0000#16) i hd).1
   have hcsr : csr.availableUnder (CsrExtns.dec 0x0000#16) = true := by
     rw [<- availableUnder_eq_csrOperand i (CsrExtns.dec 0x0000#16) csr hc]
@@ -144,8 +150,9 @@ theorem core_decode_no_extension_csr (w : InstWord) (i : Inst) (csr : CsrReg)
   cases csr
   case retsc => simp [CsrReg.availableUnder, CsrExtns.dec] at hcsr
   case retir => simp [CsrReg.availableUnder, CsrExtns.dec] at hcsr
-  case privs => simp [CsrReg.availableUnder, CsrExtns.dec] at hcsr
+  case rscir => simp [CsrReg.availableUnder, CsrExtns.dec] at hcsr
   case mpucf => simp [CsrReg.availableUnder, CsrExtns.dec] at hcsr
+  case cntxt => simp [CsrReg.availableUnder, CsrExtns.dec] at hcsr
   all_goals decide
 
 
@@ -205,31 +212,33 @@ theorem core_syscall_word_is_illegal (q : State) (rs : GpReg)
   simp [decodeAndExecute, hf, hdu]
 
 
--- RETSC and RETIR are available under the System Call and Interrupt Extensions respectively, PRIVS
--- and MPUCF are available under the Privilege Extension, and every other special register is
--- always available
+-- RETSC is available under the System Call Extension, RETIR and RSCIR under the Interrupt
+-- Extension, MPUCF under the Privilege Extension, CNTXT under any of those three, and every other
+-- special register is always available
 theorem availableUnder_table (csr : CsrReg) (e : CsrExtns) :
     csr.availableUnder e
       = match csr with
         | .retsc => e.syscall
         | .retir => e.interrupt
-        | .privs => e.privilege
+        | .rscir => e.interrupt
         | .mpucf => e.privilege
+        | .cntxt => e.syscall || e.interrupt || e.privilege
         | _      => true := by
   cases csr <;> rfl
 
 
--- Every special register other than RETSC, RETIR, PRIVS, and MPUCF is available under any
+-- Every special register other than RETSC, RETIR, RSCIR, MPUCF, and CNTXT is available under any
 -- extension set
 theorem core_csrs_always_available (csr : CsrReg) (e : CsrExtns)
-    (h : Ne csr CsrReg.retsc /\ Ne csr CsrReg.retir /\ Ne csr CsrReg.privs
-         /\ Ne csr CsrReg.mpucf) :
+    (h : Ne csr CsrReg.retsc /\ Ne csr CsrReg.retir /\ Ne csr CsrReg.rscir
+         /\ Ne csr CsrReg.mpucf /\ Ne csr CsrReg.cntxt) :
     csr.availableUnder e = true := by
   cases csr
   case retsc => exact absurd rfl h.1
   case retir => exact absurd rfl h.2.1
-  case privs => exact absurd rfl h.2.2.1
-  case mpucf => exact absurd rfl h.2.2.2
+  case rscir => exact absurd rfl h.2.2.1
+  case mpucf => exact absurd rfl h.2.2.2.1
+  case cntxt => exact absurd rfl h.2.2.2.2
   all_goals rfl
 
 
