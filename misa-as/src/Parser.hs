@@ -21,12 +21,15 @@ extnForOp RETS    = Just SystemCallExtn
 extnForOp RETI    = Just InterruptExtn
 extnForOp _       = Nothing
 
-extnForCsr :: CsrReg -> Maybe Extn
-extnForCsr RETSC = Just SystemCallExtn
-extnForCsr RETIR = Just InterruptExtn
-extnForCsr PRIVS = Just PrivilegeExtn
-extnForCsr MPUCF = Just PrivilegeExtn
-extnForCsr _     = Nothing
+-- The extensions a special register belongs to. A register is available when any of its extensions
+-- is enabled, and a register with no extensions belongs to the core architecture.
+extnsForCsr :: CsrReg -> [Extn]
+extnsForCsr RETSC = [SystemCallExtn]
+extnsForCsr RETIR = [InterruptExtn]
+extnsForCsr RSCIR = [InterruptExtn]
+extnsForCsr MPUCF = [PrivilegeExtn]
+extnsForCsr CNTXT = [SystemCallExtn, InterruptExtn, PrivilegeExtn]
+extnsForCsr _     = []
 
 
 reservedOps :: [Extn] -> [(String, Op)]
@@ -41,7 +44,8 @@ reservedWideRegs = [(map toLower (show w), w) | w <- [minBound..maxBound :: Wide
 
 reservedCsrRegs :: [Extn] -> [(String, CsrReg)]
 reservedCsrRegs extns = [(map toLower (show c), c) | c <- [minBound..maxBound :: CsrReg],
-                                                     maybe True (`elem` extns) (extnForCsr c)]
+                                                     available (extnsForCsr c)]
+  where available owners = null owners || any (`elem` extns) owners
 
 reservedCmpFlags :: [(String, CmpFlag)]
 reservedCmpFlags = [(map toLower (show f), f) | f <- [minBound..maxBound :: CmpFlag]]

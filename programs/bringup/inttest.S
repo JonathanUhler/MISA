@@ -24,6 +24,12 @@ Reset_Handler:
         SET2 RAB Int_Count
         ST R0 RAB +0
 
+        // Interrupts are disabled on reset. Enable them only once the stack is usable and the
+        // counter is cleared, so an edge latched before this point is taken right after the WSR
+        // and still counted.
+        SET2 RAB CNTXT_EN_IR
+        WSR CNTXT RAB
+
         SET RZ INTTEST_ROUNDS
 
 Inttest_Loop:

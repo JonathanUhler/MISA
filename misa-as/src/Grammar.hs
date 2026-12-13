@@ -117,9 +117,11 @@ data CsrReg
   -- System call extension
   | RETSC
   -- Interrupt extension
-  | RETIR
+  | RETIR | RSCIR
   -- Privilege extension
-  | PRIVS | MPUCF
+  | MPUCF
+  -- System call extension, interrupt extension, or privilege extension
+  | CNTXT
   deriving (Show, Enum, Bounded, Eq)
 
 

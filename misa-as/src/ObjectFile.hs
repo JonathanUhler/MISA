@@ -294,9 +294,11 @@ packInst inst =
       RETSC -> 0x8
       -- Interrupt extension
       RETIR -> 0x9
+      RSCIR -> 0xA
       -- Privilege extension
-      PRIVS -> 0xA
       MPUCF -> 0xB
+      -- System call extension, interrupt extension, or privilege extension
+      CNTXT -> 0xF
     fromFlag f = fromIntegral (fromEnum f)
     fromImm i  = case i of
       (IntImm Full n) -> fromIntegral n
