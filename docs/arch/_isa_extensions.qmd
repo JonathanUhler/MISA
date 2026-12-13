@@ -331,6 +331,10 @@ PC = Special[RETIR];
 
 Faults: as listed for the special register variant of `JMP` in the Base Instructions section.
 
+Software SHOULD NOT return from interrupts via `RSR RETIR ...; JMP ALWAYS ...`, as that instruction
+sequence MUST NOT perform the additional state restoration operations that a direct
+`JMP ALWAYS RETIR` does.
+
 #### System Calls in Interrupts
 While the processor is in an interrupt context, system calls cannot be performed. If a system call
 is performed in an interrupt context, the processor MUST raise an "Improper system call" fault.
