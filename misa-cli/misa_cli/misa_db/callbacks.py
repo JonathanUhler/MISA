@@ -20,6 +20,7 @@ from misa_cli.tools import Tool, run_tool
 from misa_cli.misa_db.attachment import Attachment, AttachmentTrigger
 from misa_cli.misa_db.pyfunc import PyFunction
 from misa_cli.misa_db.spec import Spec
+from misa_cli.misa_db.state import CntxtField
 
 
 class CommandCallbacks:
@@ -98,8 +99,18 @@ class CommandCallbacks:
 
     @staticmethod
     def callback_interrupt(shell: "Shell", _: list) -> None:
-        shell.state.intPending = True
-        shell.stdout.write("Interrupt is pending.\n")
+        asserted, output = Spec.assert_pin(shell)
+        if (not asserted):
+            shell.stdout.write(f"{output}\n")
+            return
+
+        if (shell.state.special.cntxt_field(CntxtField.PEND_IR)):
+            shell.stdout.write("Interrupt is pending.\n")
+        else:
+            shell.stdout.write(
+                "The pin edge had no effect (the processor is halted or the "
+                "Interrupt Extension is disabled).\n"
+            )
 
 
     @staticmethod
@@ -166,6 +177,13 @@ class CommandCallbacks:
         for csr in fields(shell.state.special):
             val = getattr(shell.state.special, csr.name)
             shell.stdout.write(f"  {csr.name.upper():<8} {val:#06x}  ({val:5d})\n")
+
+        decoded: list = [
+            f"{field.label}={shell.state.special.cntxt_field(field):#x}" if (field.width > 1)
+            else f"{field.label}={shell.state.special.cntxt_field(field)}"
+            for field in CntxtField
+        ]
+        shell.stdout.write(f"  {'':<8} {' '.join(decoded)}\n")
 
         shell.stdout.write(f"  {'PC':<8} {shell.state.pc:#06x}  ({shell.state.pc:5d})\n")
 

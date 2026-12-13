@@ -11,7 +11,7 @@ Author: Jonathan Uhler
 import base64
 import binascii
 from dataclasses import dataclass, fields
-from enum import StrEnum
+from enum import IntEnum, StrEnum
 from typing import Any, ClassVar
 from misa_cli.helpers import parse_int
 from misa_cli.misa_db.checked import Checked, CheckedRecord, StateArray, StateTypes
@@ -25,6 +25,32 @@ class StateSection(StrEnum):
     WRITES = "writes"
 
 
+class CntxtField(IntEnum):
+    RING     = 0x0001
+    EN_IR    = 0x0002
+    PEND_IR  = 0x0004
+    FLAGS_IR = 0x0F00
+    RING_IR  = 0x1000
+    IN_IR    = 0x2000
+    RING_SC  = 0x4000
+    IN_SC    = 0x8000
+
+
+    @property
+    def shift(self) -> int:
+        return (self.value & -self.value).bit_length() - 1
+
+
+    @property
+    def width(self) -> int:
+        return (self.value >> self.shift).bit_length()
+
+
+    @property
+    def label(self) -> str:
+        return "".join(part.capitalize() for part in self.name.split("_"))
+
+
 @dataclass
 class StateSpecial(CheckedRecord):
     saddr: int = Checked(StateTypes.integer(0x0000, 0xFFFF), 0x0000)
@@ -35,8 +61,13 @@ class StateSpecial(CheckedRecord):
     fault: int = Checked(StateTypes.integer(0x0000, 0xFFFF), 0x0000)
     retsc: int = Checked(StateTypes.integer(0x0000, 0xFFFF), 0x0000)
     retir: int = Checked(StateTypes.integer(0x0000, 0xFFFF), 0x0000)
-    privs: int = Checked(StateTypes.integer(0x0000, 0xFFFF), 0x0000)
+    rscir: int = Checked(StateTypes.integer(0x0000, 0xFFFF), 0x0000)
     mpucf: int = Checked(StateTypes.integer(0x0000, 0xFFFF), 0x0000)
+    cntxt: int = Checked(StateTypes.integer(0x0000, 0xFFFF), 0x0000)
+
+
+    def cntxt_field(self, field: CntxtField) -> int:
+        return (self.cntxt & field) >> field.shift
 
 
 @dataclass
@@ -62,23 +93,13 @@ class StateRegisters(CheckedRecord):
 @dataclass
 class State(CheckedRecord):
 
-    SCALAR_FIELDS: ClassVar[tuple] = (
-        "halted", "inSyscall", "syscallPrivs", "inInterrupt",
-        "intPending", "intRscratch", "intFlags", "intPrivs", "pc"
-    )
+    SCALAR_FIELDS: ClassVar[tuple] = ("halted", "pc")
 
     NAME_COLUMN: ClassVar[int] = 12
     SECTION_KEYS: ClassVar[frozenset] = frozenset(StateSection)
 
-    halted: bool      = Checked(StateTypes.boolean, False)
-    inSyscall: bool   = Checked(StateTypes.boolean, False)
-    syscallPrivs: int = Checked(StateTypes.integer(0x0000, 0xFFFF), 0x0000)
-    inInterrupt: bool = Checked(StateTypes.boolean, False)
-    intPending: bool  = Checked(StateTypes.boolean, False)
-    intRscratch: int  = Checked(StateTypes.integer(0x0000, 0xFFFF), 0x0000)
-    intFlags: int     = Checked(StateTypes.integer(0x0000, 0xFFFF), 0x0000)
-    intPrivs: int     = Checked(StateTypes.integer(0x0000, 0xFFFF), 0x0000)
-    pc: int           = Checked(StateTypes.integer(0x0000, 0xFFFF), 0x0000)
+    halted: bool = Checked(StateTypes.boolean, False)
+    pc: int      = Checked(StateTypes.integer(0x0000, 0xFFFF), 0x0000)
 
     special: StateSpecial = Checked(
         StateTypes.record(StateSpecial, "use specific special register names instead"),

@@ -73,6 +73,22 @@ class Spec:
 
 
     @staticmethod
+    def assert_pin(shell: "Shell") -> (bool, str):
+        ran, output = run_tool([Tool.SPEC.exe, "qi", Spec._state_path(shell), "0", "0"])
+        if (not ran):
+            return (False, output)
+
+        asserted: State = State()
+        try:
+            asserted.deserialize(output)
+        except ValueError as e:
+            return (False, f"{Tool.SPEC.exe} reported a state misa-db cannot read ({e})")
+
+        shell.state = asserted
+        return (True, "")
+
+
+    @staticmethod
     def load(shell: "Shell", path: str, offset: int, memmap: str | None) -> (bool, str):
         try:
             with open(path, "rb") as f:
