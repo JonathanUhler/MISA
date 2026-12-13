@@ -25,12 +25,12 @@ The special registers are encoded as follows:
 | `CNTXT` | 1111 (under System Call Extension, Interrupt Extension, or Privilege Extension) |
 
 Reserved special register encodings MUST NOT be emitted by an assembler. A special register which is
-marked as belonging to an architecture extension is only available when that extension is
-enabled. An instruction which names a reserved or unavailable special register as an operand fails
-to decode, and MUST raise a fault an "Illegal instruction" fault. This applies to the `CSR` operand
-of `RSR`, `WSR`, and the special register variant of `JMP`. Note that under the Dynamic Hardware
-Extension this makes the legality of a fixed instruction word depend on the current value of the
-`EXTNS` special register.
+marked as belonging to an architecture extension is only available when at least one of its
+extensions is enabled. An instruction which names a reserved or unavailable special register as an
+operand fails to decode, and MUST raise an "Illegal instruction" fault. This applies to the `CSR`
+operand of `RSR`, `WSR`, and the special register variant of `JMP`. Note that under the Dynamic
+Hardware Extension this makes the legality of a fixed instruction word depend on the current value
+of the `EXTNS` special register.
 
 Several of the special registers described below contain fields which are marked as reserved, and
 several specify a required width alongside further optional bits. Every bit of a special register
@@ -199,7 +199,7 @@ taken, otherwise the branch is not taken. The assumption is that a comparison of
 and `BELOW` and `ABOVE_EQUAL` are the corresponding unsigned comparisons.
 
 The comparison encoding `111` is reserved and MUST NOT be emitted by an assembler. An instruction
-which specifies the reserved comparison encoding fails to decode, and MUST raise a "Illegal
+which specifies the reserved comparison encoding fails to decode, and MUST raise an "Illegal
 instruction" fault.
 
 Only four of the eight possible signed/unsigned inequalities have hardware support. The remaining
@@ -439,8 +439,8 @@ SVG(wavedrom.render(str({
 
 Under the Interrupt Extension, the `RETIR` special register is provided as a return location from
 the interrupt handler. When an interrupt occurs, the address of the next instruction to execute
-after the interrupt is handled is stored in `RETSC`, and can later be branched to when returning
-from the interruptn handler. Branching unconditionally to `RETIR` is a sentinel instruction that
+after the interrupt is handled is stored in `RETIR`, and can later be branched to when returning
+from the interrupt handler. Branching unconditionally to `RETIR` is a sentinel instruction that
 takes the processor out of the interrupt context and restores certain state. For more information,
 refer to the Interrupt Extension.
 
@@ -458,11 +458,11 @@ SVG(wavedrom.render(str({
 
 ### `RSCIR`
 
-**Architecture**: Interrupt Extension
+**Architecture:** Interrupt Extension
 
 Under the Interrupt Extension, `RSCIR` is a software-accessible storage location for the saved value
 of the `RSCRATCH0` and `RSCRATCH1` registers when an interrupt is taken. When an interrupt occurs,
-the processor MUST automatically save the scratch registers to `RSCIR`, and must automatically
+the processor MUST automatically save the scratch registers to `RSCIR`, and MUST automatically
 restore the scratch registers from `RSCIR` when returning from an interrupt.
 
 `RSCIR` MUST be both readable and writable. This allows the interrupt handler to modify the scratch
@@ -484,7 +484,7 @@ SVG(wavedrom.render(str({
 
 ### `MPUCF`
 
-**Architecture**: Privilege Extension
+**Architecture:** Privilege Extension
 
 Under the Privilege Extension, the `MPUCF` special register is defined to allow software
 configuration of the four (hidden) MPU region registers. `MPUCF` acts as a windowed view of those
@@ -535,11 +535,11 @@ four region registers).
 
 ### `CNTXT`
 
-**Architecture**: System Call Extension, Interrupt Extension, Privilege Extension
+**Architecture:** System Call Extension, Interrupt Extension, Privilege Extension
 
-The `CNTXT` special register is a bitfields registers that holds important state and context about
+The `CNTXT` special register is a bitfields register that holds important state and context about
 architectural extensions. The fields provide diagnostic and control capabilities over certain
-extensions when they are enabled. The register is available when any of its supporting exntesions
+extensions when they are enabled. The register is available when any of its supporting extensions
 are enabled, and only fails to decode if all of the extensions are disabled.
 
 `CNTXT` uses the following fields:
@@ -564,35 +564,55 @@ SVG(wavedrom.render(str({
 })).tostring())
 ```
 
-| Field | Available Under | Meaning |
-|---------|---------|---------|
-| Ring | Privilege Extension | The current processor privilege level: 0 = Machine Mode, 1 = User Mode.  |
-| EnIr | Interrupt Extension | Whether interrupts are enabled and pending interrupts may be taken.  |
-| PendIr | Interrupt Extension | Whether an interrupt is currently pending to be taken.  |
-| FlagsIr | Interrupt Extension | The value of `FLAGS` saved upon taking an interrupt and restored upon returning from an interrupt.  |
-| RingIr | Interrupt Extension and Privilege Extension | The value of `CNTXT.Ring` saved upon taking an interrupt and restored upon returning from an interrupt.  |
-| InIr | Interrupt Extension | Whether the processor is currently in an interrupt context.  |
-| RingSc | System Call Extension and Privilege Extension | The value of `CNTXT.Ring` saved upon performing a system call and restored upon returning from a system call.  |
-| InSc | System Call Extension | Whether the processor is currently in a system call context.  |
+| Field | Bits | Available Under | Meaning |
+|---------|-------|-------|---------|
+| Ring | 0 | Privilege Extension | The current processor privilege level: 0 = Machine Mode, 1 = User Mode.  |
+| EnIr | 1 | Interrupt Extension | Whether interrupts are enabled and pending interrupts may be taken.  |
+| PendIr | 2 | Interrupt Extension | Whether an interrupt is currently pending to be taken.  |
+| Reserved | 3-7 | - | - |
+| FlagsIr | 8-11 | Interrupt Extension | The value of `FLAGS` saved upon taking an interrupt and restored upon returning from an interrupt.  |
+| RingIr | 12 | Interrupt Extension and Privilege Extension | The value of `CNTXT.Ring` saved upon taking an interrupt and restored upon returning from an interrupt.  |
+| InIr | 13 | Interrupt Extension | Whether the processor is currently in an interrupt context.  |
+| RingSc | 14 | System Call Extension and Privilege Extension | The value of `CNTXT.Ring` saved upon performing a system call and restored upon returning from a system call.  |
+| InSc | 15 | System Call Extension | Whether the processor is currently in a system call context.  |
 
-Fields for a disabled or unsupported extension MUST ignore writes and MUST read back the last value
-that was written before the extension was disabled (which would be zero if no other value was
-written after the processor was reset).
+Fields for a disabled but supported extension MUST ignore writes and MUST read back the value held
+before the extension was disabled (which is zero if the field has not changed since the processor
+was reset). Fields for an unsupported extension MUST ignore writes and MUST read back as zero. The
+fields which require multiple extensions, `RingIr` and `RingSc`, MUST ignore writes unless all
+relevant extensions are supported and enabled, and MUST read as zero unless all relevant extensions
+are supported.
 
-If the relevant extension(s) are enabled, every field in `CNTXT` MUST be readable and writable,
-except `PendIr`, which MUST only be set by activity on the interrupt pin. `PendIr` is latching, and
-is only cleared on reset or when an interrupt is taken. Writes to `CNTXT` MUST take effect for the
-next instruction following the `WSR`. This includes enabling/disabling interrupts, changing the
-processor privilege mode, etc.
+Fields for supported but disabled extensions have no effect on the processor, and the processor will
+not modify them while the relevant extensions are disabled. For example, if `InIr = 0b1`, but the
+Interrupt Extension is disabled, executing a system call will not fault because disabling the
+Interrupt Extension prevents the processor from considering the value of `InIr`.
+
+If the relevant extension(s) are enabled, every field in `CNTXT` except `PendIr` MUST be readable
+and writable. `PendIr` MUST ignore writes; it is set only by the interrupt pin, and cleared only on
+reset or when an interrupt is taken or discarded. Writes to `CNTXT` MUST take effect for the next
+instruction following the `WSR`. This includes enabling and disabling interrupts, entering or
+leaving a context, and changing the processor privilege mode. An interrupt pin edge that occurs
+while a `WSR` to `CNTXT` is executing MUST still set `PendIr`.
 
 Writing to fields of `CNTXT` enables useful behavior for more complex software, but software MUST be
 careful in considering all possible effects of a write. Some things to consider include:
 
-- Software MUST write `EnIr` after the processor is reset before interrupts may be taken.
+- Interrupts are disabled after reset, so no pending interrupt is taken until software sets `EnIr`.
 - Clearing `InIr` ends an interrupt context without returning from the interrupt, which allows a
   pending interrupt to be taken at the next instruction boundary. This allows software to nest
-  interrupts if `CNTXT` is properly saved and restored. Setting `InIr` masks interrupts and allows
-  `RETI` to used, which restores processor state from `CNTXT` and jumps to `RETIR`. This allows
-  software to easily switch contexts using the interrupt save-and-restore system.
+  interrupts if `CNTXT`, `RETIR`, and `RSCIR` are saved before `InIr` is cleared, and restored only
+  after `InIr` is set again (or `EnIr` is cleared), so that a nested interrupt cannot overwrite the
+  restored values. Setting `InIr` masks interrupts and allows `RETI` to be used, which restores
+  processor state from `CNTXT` and `RSCIR` and jumps to `RETIR`. This allows software to easily
+  switch contexts using the interrupt save-and-restore system.
 - Similarly to `InIr`, clearing or setting `InSc` allows software to nest system calls or take
   advantage of the system call save-and-restore mechanism.
+
+Because `CNTXT` has no atomic bit set or clear operation, enabling or disabling interrupts requires
+a multi-instruction sequence in software (`RSR`, then `AND` or `OR`, then `WSR`). If an interrupt is
+taken during that sequence, taking the interrupt and returning with `RETI` changes no field that the
+sequence writes back, other than `FlagsIr` and `RingIr` (which are unused outside an interrupt
+context) and `PendIr` (which ignores writes). Such a sequence is therefore safe, provided that
+interrupt handlers preserve the rest of `CNTXT` (including `InSc` and `RingSc`) for the interrupted
+code, as required by the calling conventions in the Interrupt Extension section.

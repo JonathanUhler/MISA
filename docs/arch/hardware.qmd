@@ -13,7 +13,7 @@ implementations can match.
 For architectural choices described in the previous chapter, `misa-spec` makes the following
 decisions:
 
-- `SADDR` is 16 bits, `FLAGS` is 4 bits, and `EXTNS` is 4 bits.
+- `SADDR` is 16 bits, `FLAGS` is 4 bits, `EXTNS` is 4 bits, and all `CNTXT` fields are supported.
 - By default the entire 16-bit address space is mapped and permits every kind of access, so the
   `CAUSE` Types "Unmapped address" and "Invalid access" never occur. A memory map file may narrow
   this, which is how the simulator models an implementation that provides less than all of memory.
@@ -774,6 +774,6 @@ side effects. The trap sequence is:
 | `VECTOR_LO` | Read the low byte of the handler address. An interrupt and reset start here. |
 | `VECTOR_HI` | Read the high byte of the handler address into a buffer. |
 | `TRAP_LINK` | Record `FAULT`, `RETSC`, or `RETIR` based on the kind of trap. |
-| `TRAP_ENTER` | Clear `CNTXT.Ring`, save the displaced ring bit and the shadow registers (for interrupts), enter the context (for system calls and interrupts), and set the program counter from the buffer. |
+| `TRAP_ENTER` | Clear `CNTXT.Ring` (under the Privilege Extension), save state (for interrupts), enter the context (for system calls and interrupts), and set the program counter from the buffer. |
 | `TRAP_HALT_CAUSE` | Record `CAUSE` for a fault handler address which could not be read. |
 | `TRAP_HALT_FAULT` | Record `FAULT` as `0xFFFC` and halt. |

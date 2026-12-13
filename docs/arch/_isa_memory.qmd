@@ -45,7 +45,8 @@ such a case, the `FAULT` register MUST be set to the lower address of the vector
 the reset handler). If the fault handler address itself cannot be read, the processor MUST set
 `CAUSE` and `FAULT` for the "Memory usage" error that occurred, and then the processor MUST halt. If
 the interrupt handler address (under the Interrupt Extension) cannot be read when an interrupt
-occurs, the processor MUST discard the interrupt, and then handle the vector-read memory fault.
+occurs, the processor MUST discard the interrupt (clearing `CNTXT.PendIr`), and then handle the
+vector-read memory fault.
 
 A vector table read is performed in Machine Mode, because the processor sets `CNTXT.Ring` to 0
 before it reads the vector. The MPU region configuration therefore MUST NOT be consulted for a
