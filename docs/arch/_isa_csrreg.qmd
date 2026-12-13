@@ -24,6 +24,8 @@ The special registers are encoded as follows:
 | Reserved | 1100 - 1110 |
 | `CNTXT` | 1111 (under System Call Extension, Interrupt Extension, or Privilege Extension) |
 
+: {tbl-colwidths="[10, 90]"}
+
 Reserved special register encodings MUST NOT be emitted by an assembler. A special register which is
 marked as belonging to an architecture extension is only available when at least one of its
 extensions is enabled. An instruction which names a reserved or unavailable special register as an
@@ -131,6 +133,8 @@ SVG(wavedrom.render(str({
 | `C` | 1 | The adder carry out bit of the last ALU operation.  |
 | `N` | 2 | Whether the last ALU operation's output was negative (MSB = 1).  |
 | `V` | 3 | Whether the last ALU operation's output overflowed (sign inversion). |
+
+: {tbl-colwidths="[5, 5, 90]"}
 
 #### Flag Results
 
@@ -575,6 +579,8 @@ SVG(wavedrom.render(str({
 | InIr | 13 | Interrupt Extension | Whether the processor is currently in an interrupt context.  |
 | RingSc | 14 | System Call Extension and Privilege Extension | The value of `CNTXT.Ring` saved upon performing a system call and restored upon returning from a system call.  |
 | InSc | 15 | System Call Extension | Whether the processor is currently in a system call context.  |
+
+: {tbl-colwidths="[10, 10, 30, 50]"}
 
 Fields for a disabled but supported extension MUST ignore writes and MUST read back the value held
 before the extension was disabled (which is zero if the field has not changed since the processor

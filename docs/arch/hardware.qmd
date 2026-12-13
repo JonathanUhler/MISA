@@ -93,12 +93,14 @@ jobs are independent, the interrupt schedule and the step count apply to each jo
 
 The interrupt pin is external to the processor, so it is not part of the state that a memory file or
 a state file describes. Both modes of operation instead take an explicit interrupt schedule. The
-`-i` flag lists the state transitions at which the interrupt pin is asserted, numbered from zero
-within the current run.
+`-i` flag lists the states at which the interrupt pin is asserted, numbered from zero within the
+current run, where state 0 is the state the run starts from.
 
-An assertion is applied before the listed transition is taken, which models a pin edge arriving
-during the previous transition. The masking rules of the ISA manual then apply normally. With no
-`-i` flag, the pin is never asserted, and no interrupt is taken for the duration of the run.
+An assertion at state $k$ models a pin edge arriving during the transition into state $k$ (or, for
+state 0, just before the run's first transition). It is applied to state $k$ before that state is
+reported or stepped, so the reported state $k$ already includes it. The transition out of state $k$
+takes the interrupt if interrupts are not masked, following the ISA manual. With no `-i` flag, the
+interrupt pin is never asserted.
 
 ### Memory Map File
 

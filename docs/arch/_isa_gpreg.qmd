@@ -22,6 +22,8 @@ data storage, defined by the following ABI:
 | `RSCRATCH0` | Assembler scratch | `RSCRATCH` | 1110 |
 | `RSCRATCH1` | Assembler scratch | | 1111 |
 
+: {tbl-colwidths="[15, 40, 30, 15]"}
+
 The `R0` register MUST be hard-wired to ignore writes and always return the value `0b00000000` on
 reads. Wide registers are formed by two general-purpose registers, which MUST be equivalent to using
 the two 8-bit register names in order. For instance, `RAB` MUST be semantically equivalent to `RA,
