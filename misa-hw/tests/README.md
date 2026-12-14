@@ -48,7 +48,7 @@ The following pytest markers are also available:
 | `test_random.py` | Fills memory with random bytes and a valid vector table. |
 | `test_weighted.py` | Generates structured random programs from a set of profiles, each with a valid prologue, body, and epilogue. |
 | `test_interrupts.py` | Tests the interrupt pin edge detection, the `CNTXT.PendIr` latching, interrupt masking, and the interrupt entry and return. |
-| `test_qspi.py` | Tests `QspiController` alone with the QSPI Pmod model. Tests reads, writes, bursts, page boundaries, tCEM, the byte prefetch buffer, chip selects, and handing the bus to the host and back. |
+| `test_qspi.py` | Tests `QspiController` alone with the QSPI Pmod model. Tests reads, writes, bursts, page boundaries, tCEM, the byte prefetch buffer, chip selects, and handing the bus to the host and back. Every cycle also checks that `mem_ready` never answers a request in the cycle it is raised. |
 | `test_top.py` | Runs `TtUmMisa` with the QSPI Pmod model. Tests bringup programs, the interrupt pin, the Pmod pinout, the diagnostic views, the bus handover, and a reset in the middle of a transaction. |
 
 ### `test_units` Reference Model

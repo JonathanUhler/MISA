@@ -135,15 +135,40 @@ class QspiBench:
             await self._request(ctx, pending, raised = revoked)
 
 
-    async def _cycle(self, ctx: object, request: Request) -> tuple:
+    def _raise(self, ctx: object, request: Request) -> None:
         controller: QspiController = self.controller
-        ctx.set(controller.bus_granted, int(self.granted))
-        ctx.set(controller.device_select, self.device)
         ctx.set(controller.mem_request, int(request is not None))
         if (request is not None):
             ctx.set(controller.mem_addr, request.addr)
             ctx.set(controller.mem_write_enable, int(request.write))
             ctx.set(controller.mem_write_data, request.data)
+
+
+    def _response(self, ctx: object) -> tuple:
+        ready: int = ctx.get(self.controller.mem_ready)
+        return (ready, ctx.get(self.controller.mem_read_data) if (ready) else None)
+
+
+    def _decoy(self, request: Request) -> Request:
+        if (request is None):
+            return Request(self.cycle % MEMORY_SIZE)
+        if (self.cycle % 2):
+            return None
+        return Request(request.addr ^ 0xFFFF, not request.write, request.data ^ 0xFF)
+
+
+    async def _cycle(self, ctx: object, request: Request) -> tuple:
+        controller: QspiController = self.controller
+        ctx.set(controller.bus_granted, int(self.granted))
+        ctx.set(controller.device_select, self.device)
+
+        self._raise(ctx, self._decoy(request))
+        decoyed: tuple = self._response(ctx)
+        self._raise(ctx, request)
+        assert self._response(ctx) == decoyed, (
+            f"cycle {self.cycle}: mem_ready and mem_read_data changed with the request alone, so "
+            f"the controller answers a request in the same cycle it is raised"
+        )
 
         cs_n: int = ctx.get(controller.cs_n)
         if (ctx.get(controller.bus_claim)):

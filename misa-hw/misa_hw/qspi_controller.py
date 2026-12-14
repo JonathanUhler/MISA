@@ -1,6 +1,6 @@
 from enum import StrEnum
 
-from amaranth import C, Cat, Module, Signal, Value
+from amaranth import C, Cat, Module, Mux, Signal, Value
 from amaranth.lib.enum import IntEnum
 from amaranth.lib.wiring import Component, In, Out
 
@@ -106,6 +106,7 @@ class QspiController(Component):
         self.elaborate_clocking(m)
         self.elaborate_datapath(m)
         self.elaborate_pins(m)
+        self.elaborate_serve(m)
 
         states: list = [
             (QspiState.BUS_RELEASED, self.elaborate_bus_released),
@@ -148,7 +149,7 @@ class QspiController(Component):
 
 
     def elaborate_datapath(self, m: Module) -> None:
-        self.shift_out: Signal = Signal(32)
+        self.out_nibble: Signal = Signal(4)
         self.shift_in: Signal = Signal(8)
         self.count: Signal = Signal(range(MAX_PERIODS + 1))
         self.cs_assert: Signal = Signal(1)
@@ -161,6 +162,7 @@ class QspiController(Component):
         self.look_valid: Signal = Signal(1)
         self.look_addr: Signal = Signal(16)
         self.look_data: Signal = Signal(8)
+        self.serve_look: Signal = Signal(1)
 
         m.d.comb += [
             self.mem_mapped.eq(1),
@@ -207,7 +209,13 @@ class QspiController(Component):
         for index in range(len(ChipSelect)):
             m.d.comb += self.cs_n[index].eq(~(self.cs_assert & (self.device_select == index)))
 
-        m.d.comb += self.sd_o.eq(self.shift_out[28:32])
+        m.d.comb += self.sd_o.eq(self.out_nibble)
+
+
+    def elaborate_serve(self, m: Module) -> None:
+        with m.If(self.serve_look):
+            m.d.comb += [self.mem_read_data.eq(self.look_data), self.mem_ready.eq(1)]
+            m.d.sync += self.serve_look.eq(0)
 
 
     def count_period(self, m: Module) -> Value:
@@ -219,10 +227,15 @@ class QspiController(Component):
         return done
 
 
-    def shift_out_quad(self, m: Module) -> Value:
+    def drive_quad(self, m: Module, value: Value, following: Value = None) -> Value:
+        upcoming: Value = value.word_select((self.count - 2).as_unsigned(), 4)
         m.d.comb += [self.clocking.eq(1), self.sd_oe.eq(SD_OE_QUAD)]
         with m.If(self.tick):
-            m.d.sync += self.shift_out.eq(self.shift_out << 4)
+            with m.If(self.count != 1):
+                m.d.sync += self.out_nibble.eq(upcoming)
+            if (following is not None):
+                with m.Else():
+                    m.d.sync += self.out_nibble.eq(following)
         return self.count_period(m)
 
 
@@ -242,7 +255,7 @@ class QspiController(Component):
             self.close_burst(m)
         with m.Else():
             m.d.sync += [
-                self.shift_out.eq(C(int(opcode), 8) << 24),
+                self.out_nibble.eq(C(opcode, 8)[4:8]),
                 self.count.eq(CMD_PERIODS),
                 self.cs_assert.eq(1),
                 self.writing.eq(opcode == QspiCmd.WRITE)
@@ -263,14 +276,15 @@ class QspiController(Component):
 
 
     def elaborate_idle(self, m: Module) -> None:
-        with m.If(~self.bus_granted):
+        with m.If(self.serve_look):
+            pass
+        with m.Elif(~self.bus_granted):
             with m.If(self.burst_open):
                 self.close_burst(m)
             with m.Else():
                 m.next = QspiState.BUS_RELEASED
         with m.Elif(self.read_request & self.hit_look):
-            m.d.comb += [self.mem_read_data.eq(self.look_data), self.mem_ready.eq(1)]
-            m.d.sync += self.look_valid.eq(0)
+            m.d.sync += [self.look_valid.eq(0), self.serve_look.eq(1)]
         with m.Elif(~self.tick):
             pass
         with m.Elif(self.write_request):
@@ -295,9 +309,9 @@ class QspiController(Component):
 
 
     def elaborate_cmd(self, m: Module) -> None:
-        with m.If(self.shift_out_quad(m)):
+        opcode: Value = Mux(self.writing, C(QspiCmd.WRITE, 8), C(QspiCmd.FAST_READ, 8))
+        with m.If(self.drive_quad(m, opcode, following = C(0, 4))):
             m.d.sync += [
-                self.shift_out.eq(Cat(C(0, 8), self.mem_addr, C(0, 8))),
                 self.count.eq(ADDR_PERIODS),
                 self.burst_next.eq(self.mem_addr)
             ]
@@ -305,12 +319,9 @@ class QspiController(Component):
 
 
     def elaborate_addr(self, m: Module) -> None:
-        with m.If(self.shift_out_quad(m)):
+        with m.If(self.drive_quad(m, Cat(self.mem_addr, C(0, 8)), self.mem_write_data[4:8])):
             with m.If(self.writing):
-                m.d.sync += [
-                    self.shift_out.eq(Cat(C(0, 24), self.mem_write_data)),
-                    self.count.eq(BYTE_PERIODS)
-                ]
+                m.d.sync += self.count.eq(BYTE_PERIODS)
                 m.next = QspiState.WRITE_DATA
             with m.Else():
                 m.d.sync += self.count.eq(WAIT_PERIODS)
@@ -340,11 +351,9 @@ class QspiController(Component):
 
         with m.If(self.shift_in_quad(m)):
             m.d.comb += served.eq(self.read_request & (self.mem_addr == self.burst_next))
-            with m.If(served):
-                m.d.comb += [self.mem_read_data.eq(self.data_byte()), self.mem_ready.eq(1)]
-
             m.d.sync += [
                 self.look_valid.eq(~served),
+                self.serve_look.eq(served),
                 self.look_addr.eq(self.burst_next),
                 self.look_data.eq(self.data_byte()),
                 self.burst_next.eq(self.burst_next + 1)
@@ -356,7 +365,7 @@ class QspiController(Component):
 
 
     def elaborate_write_data(self, m: Module) -> None:
-        with m.If(self.shift_out_quad(m)):
+        with m.If(self.drive_quad(m, self.mem_write_data)):
             m.d.comb += self.mem_ready.eq(1)
             m.d.sync += self.writing.eq(0)
             self.close_burst(m)

@@ -473,6 +473,17 @@ There are two important constraints that the controller is aware of:
    exceed the memory device's tCEM time. The controller thus tracks its own open-transaction time
    and will close/reopen a transaction if tCEM is about to expire.
 
+The QSPI controller drives `mem_ready` and `mem_read_data` from registers and not combinationally
+based on the request being answered. This is slightly better for the critical path. Memory requests
+from the core are addressed with a minimum of one cycle of latency (i.e. never in the same cycle
+that the request was made). This includes requests served by the single-byte prefetch buffer in the
+memory controller (which takes exactly one cycle).
+
+The controller does not copy a request before sending it. While it sends the command, address, and
+write data, it reads `mem_addr` and `mem_write_data` one nibble ahead into a 4-bit output register,
+which relies on the master holding the request unchanged until `mem_ready` is set (see Memory Bus
+Architecture).
+
 #### `TtUmMisa`
 
 The Tiny Tapeout top level, which instantiates one `MisaCore` and one `QspiController`, connects
