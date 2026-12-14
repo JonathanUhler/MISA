@@ -40,6 +40,7 @@ POLL_BOUNDARY: int = 20
 
 RESET_AFTER_BOUNDARY: int = 10
 RESET_CYCLES: int = 6
+RESET_SWEEP: tuple = tuple(range(150, 1800, 165))
 
 MEMORY_STATUS_CLAIM_BIT: int = 6
 
@@ -256,11 +257,31 @@ def test_the_host_can_patch_memory_while_it_holds_the_bus(top: TopTarget,
     assert cause_kind(final.csrs["cause"]) == cause_kind(0x0001)
 
 
-class HostResetsTheDesign(Board):
+class PinTrace(Board):
 
-    def __init__(self, phase: Phase) -> None:
+    def __init__(self) -> None:
+        super().__init__()
+        self.trace: list = []
+        self.since: int = 0
+
+
+    def record(self, run: TopRun) -> None:
+        shown: int = run.view((run.cycles - self.since) % len(DiagView))
+        enabled: int = run.ctx.get(run.top.uio_oe)
+        self.trace.append((enabled, run.ctx.get(run.top.uio_out) & enabled, shown))
+
+
+    def cycle(self, run: TopRun) -> None:
+        self.record(run)
+
+
+class HostResetsTheDesign(PinTrace):
+
+    def __init__(self, phase: Phase = None, at: int = None, release_bus: bool = False) -> None:
         super().__init__()
         self.during: Phase = phase
+        self.at: int = at
+        self.release_bus: bool = release_bus
         self.phase: str = "running"
         self.started: int = None
         self.interrupted: Transaction = None
@@ -269,17 +290,27 @@ class HostResetsTheDesign(Board):
 
     def cycle(self, run: TopRun) -> None:
         ram: QpiDevice = run.pmod.devices[self.device]
-        if (self.phase == "running"):
-            if (run.boundaries >= RESET_AFTER_BOUNDARY) and (ram.phase == self.during):
+        if (self.phase == "done"):
+            self.record(run)
+        elif (self.phase == "running"):
+            if (self.at is not None):
+                due: bool = run.cycles >= self.at
+            else:
+                due = (run.boundaries >= RESET_AFTER_BOUNDARY) and (ram.phase == self.during)
+            if (due):
                 self.reset = True
+                self.granted = not self.release_bus
                 self.started = run.cycles
                 self.interrupted = ram.current
                 self.phase = "resetting"
         elif (self.phase == "resetting") and (run.cycles - self.started >= RESET_CYCLES):
             self.reset = False
+            self.granted = True
             self.image = ram.snapshot()
             run.restart()
+            self.since = run.cycles
             self.phase = "done"
+            self.record(run)
 
 
 @mark.parametrize("during", [Phase.WRITE, Phase.READ], ids = lambda phase: str(phase))
@@ -296,6 +327,45 @@ def test_a_reset_mid_transaction_restarts_the_program(top: TopTarget, spec: Spec
                                   trace = True)
     match_trace(oracle_states, result, f"after a reset during a {during} phase")
     expect_finish("synctest", codes["SYNCTEST_SUCCESS"], result.states, codes)
+
+
+@mark.parametrize("name, at", [
+    (name, at) for name in ("synctest", "mputest") for at in RESET_SWEEP
+], ids = lambda value: str(value))
+def test_a_reset_at_any_cycle_restarts_the_program(top: TopTarget, spec: SpecDriver,
+                                                   everything: MemMap, name: str,
+                                                   at: int) -> None:
+    board: HostResetsTheDesign = HostResetsTheDesign(at = at)
+    result: RunResult = top.run(bringup_image(name), None, STEP_LIMIT, (), everything,
+                                reset_extns = DEFAULT_EXTNS, board = board, allow_aborts = True)
+
+    assert board.phase == "done", f"{name} halted before cycle {at}, so it was never reset"
+    oracle_states: list = spec.q0(board.image, everything, DEFAULT_EXTNS, steps = STEP_LIMIT,
+                                  trace = True)
+    match_trace(oracle_states, result, f"after a reset of {name} at cycle {at}")
+
+
+@mark.parametrize("name, at", [
+    (name, at) for name in ("synctest", "mputest") for at in RESET_SWEEP
+], ids = lambda value: str(value))
+def test_after_a_reset_the_pins_behave_as_after_power_up(top: TopTarget, everything: MemMap,
+                                                         name: str, at: int) -> None:
+    reset: HostResetsTheDesign = HostResetsTheDesign(at = at, release_bus = True)
+    top.run(bringup_image(name), None, STEP_LIMIT, (), everything, reset_extns = DEFAULT_EXTNS,
+            board = reset, allow_aborts = True)
+    assert reset.phase == "done", f"{name} halted before cycle {at}, so it was never reset"
+
+    fresh: PinTrace = PinTrace()
+    top.run(reset.image, None, STEP_LIMIT, (), everything, reset_extns = DEFAULT_EXTNS,
+            board = fresh)
+
+    for cycle, (after_reset, after_power_up) in enumerate(zip(reset.trace, fresh.trace)):
+        assert after_reset == after_power_up, (
+            f"{cycle} cycles after a reset at cycle {at}, the pins (uio_oe, driven uio_out, "
+            f"uo_out) were {after_reset}, where after power-up they were {after_power_up}; some "
+            f"state that decides what the design does next was not reset"
+        )
+    assert len(reset.trace) == len(fresh.trace)
 
 
 def test_the_top_refuses_what_its_controller_cannot_honour(top: TopTarget) -> None:
