@@ -303,6 +303,7 @@ always accessible through additional output ports.
 | `mpu_query_addr` | 16 | In | The address to ask the memory protection unit about on the current cycle.  |
 | `pend_ir` | 1 | In | The value to read back as `CNTXT.PendIr`.  |
 | `read_data` | 16 | Out | The contents of `read_csr_reg` from the current cycle.  |
+| `saddr_data` | 16 | Out | The contents of the `SADDR` register on the current cycle.  |
 | `flags_data` | 4 | Out | The contents of the `FLAGS` register on the current cycle.  |
 | `extns_data` | 4 | Out | The contents of the `EXTNS` register on the current cycle.  |
 | `cntxt_data` | 16 | Out | The contents of the `CNTXT` register on the current cycle, with `pend_ir` as bit 2.  |
@@ -434,6 +435,9 @@ a second flip-flop on every `boundary_data` cycle, so that a change in the middl
 which reads `CNTXT` is not reflected until the next instruction. For example, an interrupt that is
 triggered in the `DECODE` stage of a `RSR CNTXT` instruction does not reflect as `PendIr = 1` in the
 output of the instruction, assuming `PendIr = 0` at the instruction's starting boundary.
+
+The core computes the effective address of every load and store in the  `DECODE` state, and stores
+it in an internal register for subsequent load/store states.
 
 #### `QspiController`
 

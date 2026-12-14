@@ -30,6 +30,7 @@ class CsrRegFile(Component):
     pend_ir: In(1)
 
     read_data: Out(16)
+    saddr_data: Out(16)
     flags_data: Out(4)
     cause_data: Out(16)
     extns_data: Out(4)
@@ -125,6 +126,7 @@ class CsrRegFile(Component):
                     )
 
         m.d.comb += [
+            self.saddr_data.eq(self.saddr),
             self.flags_data.eq(self.flags),
             self.cause_data.eq(self.cause),
             self.extns_data.eq(self.extns),

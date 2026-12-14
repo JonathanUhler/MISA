@@ -194,6 +194,8 @@ class MisaCore(Component):
         self.fault_loc: Signal = Signal(16)
         self.vector_sel: Signal = Signal(VectorSelect, init = VectorSelect.RESET)
         self.data_buf: Signal = Signal(8)
+        self.addr_buf: Signal = Signal(16)
+        self.addr_fault_buf: Signal = Signal(1)
         self.fetch_busy: Signal = Signal(1)
 
         # Submodule wiring
@@ -222,7 +224,6 @@ class MisaCore(Component):
         self.eff_addr: Signal = Signal(16)
         self.eff_carry: Signal = Signal(1)
         self.addr_fault: Signal = Signal(1)
-        self.store_addr: Signal = Signal(16)
         self.privilege_enabled: Signal = Signal(1)
         self.user_mode: Signal = Signal(1)
         self.in_syscall: Signal = Signal(1)
@@ -244,15 +245,11 @@ class MisaCore(Component):
             self.stack_variant.eq(self.decoder_unit.n2 == GpReg.RSCRATCH1),
 
             eff_sum.eq(
-                Mux(self.stack_variant, self.csr_reg_file.read_data, self.base) + self.imm_sext
+                Mux(self.stack_variant, self.csr_reg_file.saddr_data, self.base) + self.imm_sext
             ),
             self.eff_addr.eq(eff_sum[0:16]),
             self.eff_carry.eq(eff_sum[16]),
             self.addr_fault.eq(self.eff_carry ^ self.imm_sext[15]),
-
-            self.store_addr.eq(
-                Mux(self.stack_variant, self.csr_reg_file.read_data, self.eff_addr)
-            ),
 
             self.privilege_enabled.eq((self.csr_reg_file.extns_data & Extn.PRIVILEGE).any()),
             self.user_mode.eq(self.privilege_enabled & self.cntxt_field(CntxtField.RING)),
@@ -534,7 +531,11 @@ class MisaCore(Component):
             ((decoder.csr == CsrReg.RETIR) & ~self.in_interrupt)
         )
 
-        m.d.comb += self.gp_reg_file.read_gp_reg_a.eq(decoder.n1)
+        m.d.comb += [
+            self.gp_reg_file.read_gp_reg_a.eq(Mux(decoder.op == Op.HALT, decoder.n1, decoder.n2)),
+            self.gp_reg_file.read_gp_reg_b.eq(decoder.n2 + 1)
+        ]
+        m.d.sync += [self.addr_buf.eq(self.eff_addr), self.addr_fault_buf.eq(self.addr_fault)]
 
         with m.If(decoder.is_illegal):
             self.trap(m, FaultKind.ILLEGAL, C(0x00, 8))
@@ -625,13 +626,10 @@ class MisaCore(Component):
 
     def elaborate_execute_ld(self, m: Module) -> None:
         m.d.comb += [
-            self.gp_reg_file.read_gp_reg_a.eq(self.decoder_unit.n2),
-            self.gp_reg_file.read_gp_reg_b.eq(self.decoder_unit.n2 + 1),
-
-            self.mem_addr.eq(self.eff_addr),
+            self.mem_addr.eq(self.addr_buf),
             self.access_kind.eq(AccessKind.READ)
         ]
-        with m.If(self.addr_fault):
+        with m.If(self.addr_fault_buf):
             self.trap(m, FaultKind.ADDR_OVERFLOW, C(OverflowKind.READ, 8))
         with m.Elif(self.access_denied):
             self.trap_value(m, self.access_cause, self.pc)
@@ -648,12 +646,10 @@ class MisaCore(Component):
 
     def elaborate_execute_ld_stk(self, m: Module) -> None:
         m.d.comb += [
-            self.csr_reg_file.read_csr_reg.eq(CsrReg.SADDR),
-
-            self.mem_addr.eq(self.eff_addr),
+            self.mem_addr.eq(self.addr_buf),
             self.access_kind.eq(AccessKind.READ)
         ]
-        with m.If(self.addr_fault):
+        with m.If(self.addr_fault_buf):
             self.trap(m, FaultKind.ADDR_OVERFLOW, C(OverflowKind.SADDR, 8))
         with m.Elif(self.access_denied):
             self.trap_value(m, self.access_cause, self.pc)
@@ -662,7 +658,7 @@ class MisaCore(Component):
                 self.mem_request.eq(1),
 
                 self.csr_reg_file.write_csr_reg.eq(CsrReg.SADDR),
-                self.csr_reg_file.write_data.eq(self.eff_addr),
+                self.csr_reg_file.write_data.eq(self.addr_buf),
                 self.csr_reg_file.write_enable.eq(self.mem_ready)
             ]
             with m.If(self.mem_ready):
@@ -682,13 +678,10 @@ class MisaCore(Component):
 
     def elaborate_execute_st(self, m: Module) -> None:
         m.d.comb += [
-            self.gp_reg_file.read_gp_reg_a.eq(self.decoder_unit.n2),
-            self.gp_reg_file.read_gp_reg_b.eq(self.decoder_unit.n2 + 1),
-
-            self.mem_addr.eq(self.store_addr),
+            self.mem_addr.eq(self.addr_buf),
             self.access_kind.eq(AccessKind.WRITE)
         ]
-        with m.If(self.addr_fault):
+        with m.If(self.addr_fault_buf):
             self.trap(m, FaultKind.ADDR_OVERFLOW, C(OverflowKind.WRITE, 8))
         with m.Elif(self.access_denied):
             self.trap_value(m, self.access_cause, self.pc)
@@ -704,13 +697,12 @@ class MisaCore(Component):
 
     def elaborate_execute_st_stk(self, m: Module) -> None:
         m.d.comb += [
-            self.csr_reg_file.read_csr_reg.eq(CsrReg.SADDR),
             self.gp_reg_file.read_gp_reg_a.eq(self.decoder_unit.n1),
 
-            self.mem_addr.eq(self.store_addr),
+            self.mem_addr.eq(self.csr_reg_file.saddr_data),
             self.access_kind.eq(AccessKind.WRITE)
         ]
-        with m.If(self.addr_fault):
+        with m.If(self.addr_fault_buf):
             self.trap(m, FaultKind.ADDR_OVERFLOW, C(OverflowKind.SADDR, 8))
         with m.Elif(self.access_denied):
             self.trap_value(m, self.access_cause, self.pc)
@@ -721,7 +713,7 @@ class MisaCore(Component):
                 self.mem_request.eq(1),
 
                 self.csr_reg_file.write_csr_reg.eq(CsrReg.SADDR),
-                self.csr_reg_file.write_data.eq(self.eff_addr),
+                self.csr_reg_file.write_data.eq(self.addr_buf),
                 self.csr_reg_file.write_enable.eq(self.mem_ready)
             ]
             with m.If(self.mem_ready):
