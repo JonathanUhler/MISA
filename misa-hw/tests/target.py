@@ -94,6 +94,9 @@ class PinDriver:
 def sample_core(ctx: object, core: MisaCore, memory: bytes, halted: bool) -> MisaState:
     csr_file: object = core.csr_reg_file
     mpu: object = csr_file.mpu_unit
+    index: int = ctx.get(mpu.index)
+    regions: list = [ctx.get(mpu.regions[slot]) for slot in range(MPU_REGION_COUNT)]
+    regions[index] = ctx.get(mpu.read_data)
 
     return MisaState(
         gp_regs = tuple(ctx.get(signal) for signal in core.gp_reg_file.gp_regs),
@@ -101,8 +104,8 @@ def sample_core(ctx: object, core: MisaCore, memory: bytes, halted: bool) -> Mis
             name: ctx.get(core.cntxt_data if (name == "cntxt") else getattr(csr_file, name))
             for name in CSR_REG_NAMES
         },
-        mpu_regions = tuple(ctx.get(mpu.regions[slot]) for slot in range(MPU_REGION_COUNT)),
-        mpu_index = ctx.get(mpu.index),
+        mpu_regions = tuple(regions),
+        mpu_index = index,
         pc = ctx.get(core.pc),
         halted = halted,
         memory = memory

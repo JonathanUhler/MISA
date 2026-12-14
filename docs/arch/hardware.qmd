@@ -371,7 +371,7 @@ registers that `MPUCF` is a window onto.
 | `write_data` | 16 | In | Contents of `MPUCF` to write to the `MPUCF.Index`th windowed MPU region register.  |
 | `write_enable` | 1 | In | Whether to update the `MPUCF.Index`th MPU region register with `write_data` on the current cycle.  |
 | `query_addr` | 16 | In | The address to report User Mode permissions for.  |
-| `read_data` | 16 | Out | The region register that the `MPUCF.Index` field of the last write selected.  |
+| `read_data` | 16 | Out | The region register that the `MPUCF.Index` field of the last write selected, with that index as its `Index` field.  |
 | `query_caps` | 3 | Out | The permissions granted at `query_addr`: bit 0 = execute, bit 1 = write, bit 2 = read.  |
 
 : {tbl-colwidths="[20, 8, 12, 60]"}
@@ -379,6 +379,14 @@ registers that `MPUCF` is a window onto.
 The unit stores the index of the last write rather than a second copy of the `MPUCF` word, and
 derives `read_data` from the region that index names. A read of `MPUCF` therefore cannot disagree
 with the region the MPU is enforcing.
+
+A region register holds only the `Exec`, `Write`, `Read`, `Size`, and `Base` fields of the MPU word
+written to it. The `Index` field is not stored, and comes from whatever is provided by `RSR` during
+reads.
+
+An address is tested against a region by masking rather than shifting, since doing so saves area
+and logic levels. An address is within a region (as checked by `misa-hw`) when
+`((Address >> 8) XOR Base) AND (0xFF << Size)` is zero.
 
 #### `MisaCore`
 

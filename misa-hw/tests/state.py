@@ -1,8 +1,9 @@
 import base64
 from dataclasses import dataclass, replace
 
-from misa_hw.grammar import CNTXT_IMPLEMENTED, CntxtField, CsrReg, Extn
+from misa_hw.grammar import CNTXT_IMPLEMENTED, CntxtField, CsrReg, Extn, MpucfField
 from misa_hw.init import CoreInit, CsrRegInit, GpRegInit, MpuInit
+from misa_hw.mpu_unit import REGION_BITS
 
 from memory import MEMORY_SIZE, MemMap
 
@@ -39,7 +40,6 @@ RESERVED_CSRS: tuple = (0b0000, 0b0111, 0b1100, 0b1101, 0b1110)
 USER_READABLE_CSRS: tuple = (CsrReg.SADDR, CsrReg.RADDR, CsrReg.FLAGS, CsrReg.CNTXT)
 USER_WRITABLE_CSRS: tuple = (CsrReg.SADDR, CsrReg.RADDR, CsrReg.FLAGS)
 MPU_REGION_COUNT: int = 4
-MPU_INDEX_SHIFT: int = 3
 MEMORY_DIFF_LIMIT: int = 20
 _SECTION_NAMES: tuple = ("special", "registers", "caps", "mpu", "writes")
 
@@ -119,7 +119,7 @@ def cntxt_merge(old: int, value: int, extns: int) -> int:
 
 
 def mpu_window_index(region: int) -> int:
-    return (region >> MPU_INDEX_SHIFT) & (MPU_REGION_COUNT - 1)
+    return (region & MpucfField.INDEX) >> MpucfField.INDEX.bit_index()
 
 
 def _word(text: str) -> int:
@@ -334,7 +334,8 @@ class MisaState:
                 other.mpucf & CSR_WRITE_MASKS["mpucf"])
 
         for slot in range(MPU_REGION_COUNT):
-            compare(f"mpu[{slot}]", self.mpu_regions[slot], other.mpu_regions[slot])
+            compare(f"mpu[{slot}]", self.mpu_regions[slot] & REGION_BITS,
+                    other.mpu_regions[slot] & REGION_BITS)
         compare("mpu_index", self.mpu_index, other.mpu_index)
 
         compare("pc", self.pc, other.pc)

@@ -8,7 +8,7 @@ from misa_hw.decoder_unit import DecoderUnit
 from misa_hw.gp_reg_file import GpRegFile
 from misa_hw.grammar import AluOp, CmpFlag, CntxtField, CsrReg, Extn, GpReg, Op
 from misa_hw.init import CsrRegInit, GpRegInit, MpuInit
-from misa_hw.mpu_unit import MpuUnit
+from misa_hw.mpu_unit import REGION_BITS, MpuUnit
 
 from memory import CAPS_RWX
 from programs import mpu_pages, mpu_region
@@ -582,7 +582,7 @@ def test_mpucf_writes_reach_the_indexed_region() -> None:
             assert ctx.get(unit.read_data) == word, "MPUCF reads back the last region written"
 
         for slot in range(MPU_REGION_COUNT):
-            assert ctx.get(unit.mpu_unit.regions[slot]) == written[slot], \
+            assert ctx.get(unit.mpu_unit.regions[slot]) == written[slot] & REGION_BITS, \
                 f"MPUCF.Index should have selected region {slot}"
         assert ctx.get(unit.mpu_unit.index) == MPU_REGION_COUNT - 1
 
