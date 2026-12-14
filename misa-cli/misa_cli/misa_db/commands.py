@@ -225,9 +225,12 @@ COMMANDS: Final = [
         callback   = CommandCallbacks.callback_interrupt,
         usage      = "interrupt",
         short_desc = "Assert the processor's interrupt pin.",
-        long_desc  = ("The interrupt pin is asserted such that an interrupt will be taken (if "
-                      "possible in the current processor state) on the next step. This command is "
-                      "equivalent to `set intPending true'")
+        long_desc  = ("An edge is applied to the interrupt pin now, which sets CNTXT.PendIr unless "
+                      "the processor is halted or the Interrupt Extension is disabled. The pending "
+                      "interrupt is taken on the next step if interrupts are not masked "
+                      "(CNTXT.EnIr set and CNTXT.InIr clear), and otherwise stays pending until "
+                      "they are unmasked. To force CNTXT bits directly instead, bypassing the "
+                      "rules for when a pin edge is recorded, use `set special.cntxt <value>'.")
     ),
     Command(
         name          = "load",

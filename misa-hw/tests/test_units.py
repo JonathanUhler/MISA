@@ -6,7 +6,7 @@ from misa_hw.cmp_unit import CmpUnit
 from misa_hw.csr_reg_file import CsrRegFile
 from misa_hw.decoder_unit import DecoderUnit
 from misa_hw.gp_reg_file import GpRegFile
-from misa_hw.grammar import AluOp, CmpFlag, CsrReg, Extn, GpReg, Op
+from misa_hw.grammar import AluOp, CmpFlag, CntxtField, CsrReg, Extn, GpReg, Op
 from misa_hw.init import CsrRegInit, GpRegInit, MpuInit
 from misa_hw.mpu_unit import MpuUnit
 
@@ -14,7 +14,7 @@ from memory import CAPS_RWX
 from programs import mpu_pages, mpu_region
 from state import (
     CSR_REG_NAMES, CSR_WRITE_MASKS, GP_REG_NAMES, MPU_REGION_COUNT, RESERVED_CSRS,
-    USER_READABLE_CSRS, USER_WRITABLE_CSRS, csr_available
+    USER_READABLE_CSRS, USER_WRITABLE_CSRS, cntxt_merge, csr_available
 )
 from target import PackedView
 
@@ -223,8 +223,12 @@ DECODER_FIELDS: tuple = (
 GATED_WORDS: tuple = (
     (Op.RSR | (CsrReg.RETSC << 12), Extn.SYSCALL),
     (Op.RSR | (CsrReg.RETIR << 12), Extn.INTERRUPT),
-    (Op.RSR | (CsrReg.PRIVS << 12), Extn.PRIVILEGE),
+    (Op.RSR | (CsrReg.RSCIR << 12), Extn.INTERRUPT),
     (Op.RSR | (CsrReg.MPUCF << 12), Extn.PRIVILEGE),
+    (Op.RSR | (CsrReg.CNTXT << 12), Extn.SYSCALL | Extn.INTERRUPT | Extn.PRIVILEGE),
+    (Op.WSR | (CsrReg.CNTXT << 12), Extn.SYSCALL | Extn.INTERRUPT | Extn.PRIVILEGE),
+    (Op.JMP | (CsrReg.CNTXT << 4) | (CmpFlag.ALWAYS << 12) | (1 << 15),
+     Extn.SYSCALL | Extn.INTERRUPT | Extn.PRIVILEGE),
     (Op.WSR | (CsrReg.RETSC << 12), Extn.SYSCALL),
     (Op.WSR | (CsrReg.MPUCF << 12), Extn.PRIVILEGE),
     (Op.JMP | (CsrReg.RETSC << 4) | (CmpFlag.ALWAYS << 12) | (1 << 15), Extn.SYSCALL),
@@ -451,10 +455,12 @@ def test_csr_write_masks_match_the_comparison_table() -> None:
             await ctx.tick()
             ctx.set(unit.write_enable, 0)
 
+            expected: int = CSR_WRITE_MASKS[name] & ~CntxtField.PEND_IR if (name == "cntxt") \
+                else CSR_WRITE_MASKS[name]
             ctx.set(unit.read_csr_reg, register)
-            assert ctx.get(unit.read_data) == CSR_WRITE_MASKS[name], (
+            assert ctx.get(unit.read_data) == expected, (
                 f"{name} read back {ctx.get(unit.read_data):#06x} after a write of 0xFFFF, "
-                f"expected {CSR_WRITE_MASKS[name]:#06x}"
+                f"expected {expected:#06x}"
             )
 
     clocked(unit, process)
@@ -462,7 +468,7 @@ def test_csr_write_masks_match_the_comparison_table() -> None:
 
 def test_csr_taps_follow_their_registers() -> None:
     unit: CsrRegFile = CsrRegFile(CsrRegInit(
-        flags = 0x000A, cause = 0x1234, extns = 0x000F, fault = 0xBEEF, privs = 0x0001
+        flags = 0x000A, cause = 0x1234, extns = 0x000F, fault = 0xBEEF, cntxt = 0xA507
     ))
 
     async def process(ctx: object) -> None:
@@ -470,9 +476,48 @@ def test_csr_taps_follow_their_registers() -> None:
         assert ctx.get(unit.cause_data) == 0x1234
         assert ctx.get(unit.extns_data) == 0x000F
         assert ctx.get(unit.fault_data) == 0xBEEF
-        assert ctx.get(unit.privs_data) == 0x0001
+        assert ctx.get(unit.cntxt_data) == 0xA503
+        ctx.set(unit.pend_ir, 1)
+        assert ctx.get(unit.cntxt_data) == 0xA507
+        ctx.set(unit.read_csr_reg, CsrReg.CNTXT)
+        assert ctx.get(unit.read_data) == 0xA507
 
     clocked(unit, process)
+
+
+CNTXT_PATTERNS: tuple = (0x0000, 0xFFFF, 0x5A5A, 0xA5A5, 0x0F0F, 0xF0F0)
+
+
+def test_cntxt_write_follows_the_enabled_extensions() -> None:
+    checked: list = []
+
+    for extns in range(16):
+        for old in CNTXT_PATTERNS:
+            unit: CsrRegFile = CsrRegFile(CsrRegInit(extns = extns, cntxt = old))
+
+            async def process(ctx: object, unit: CsrRegFile = unit, extns: int = extns,
+                              old: int = old) -> None:
+                stored: int = old & 0xFF03
+                for pend_ir in (0, 1):
+                    ctx.set(unit.pend_ir, pend_ir)
+                    for value in CNTXT_PATTERNS:
+                        ctx.set(unit.write_csr_reg, CsrReg.CNTXT)
+                        ctx.set(unit.write_data, value)
+                        ctx.set(unit.write_enable, 1)
+                        await ctx.tick()
+                        ctx.set(unit.write_enable, 0)
+
+                        stored = cntxt_merge(stored, value, extns)
+                        expected: int = stored | (CntxtField.PEND_IR if (pend_ir) else 0)
+                        assert ctx.get(unit.cntxt_data) == expected, (
+                            f"extns={extns:#x}: a write of {value:#06x} left CNTXT at "
+                            f"{ctx.get(unit.cntxt_data):#06x}, expected {expected:#06x}"
+                        )
+                        checked.append(value)
+
+            clocked(unit, process)
+
+    assert len(checked) == 16 * len(CNTXT_PATTERNS) * 2 * len(CNTXT_PATTERNS)
 
 
 def test_cause_write_drops_its_reserved_bits() -> None:

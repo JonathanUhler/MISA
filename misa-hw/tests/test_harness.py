@@ -278,8 +278,7 @@ def test_a_non_recording_run_still_keeps_the_halt(target: Target, firsttest_imag
 def _halted_state(halted: bool) -> MisaState:
     return MisaState(
         gp_regs = (0,) * 16, csrs = {}, mpu_regions = (0,) * 4, mpu_index = 0, pc = 0,
-        in_syscall = False, in_interrupt = False, int_pending = False, int_rscratch = 0,
-        int_flags = 0, syscall_privs = 0, int_privs = 0, halted = halted, memory = b""
+        halted = halted, memory = b""
     )
 
 

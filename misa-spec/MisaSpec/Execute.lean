@@ -41,7 +41,7 @@ def executeHalt (q : State) (rs : GpReg) : State :=
 
 def executeSyscall (q : State) (rs : GpReg) : State :=
   if q.inSyscall || q.inInterrupt then
-    q.fault (CsrCause.improperSystemCall q.inSyscall q.inInterrupt)
+    q.fault (CsrCause.improperSystemCall q.cntxt.inSc q.cntxt.inIr)
   else
     match linkAddr q.pc with
     | none      => q.fault (CsrCause.addressOverflow .link)
@@ -50,11 +50,9 @@ def executeSyscall (q : State) (rs : GpReg) : State :=
       | .error c   => q.faultAt c 0xFFFA
       | .ok target =>
         let cause : CsrCause := CsrCause.haltInstruction (q.register rs)
-        let saved : SpecWord := q.special .privs
-        let cleared : SpecWord := q.privsUpdate 0x0000
         let q := (q.writeSpecial .cause cause.enc).writeSpecial .retsc link
-        { (q.writeSpecial .privs cleared)
-          with pc := target, inSyscall := true, syscallPrivs := saved }
+        let q := q.writeCntxt (fun c => { c with ringSc := c.ring, ring := false, inSc := true })
+        { q with pc := target }
 
 
 def executeAdd (q : State) (rd : GpReg) (rs1 : GpReg) (rs2 : GpReg) : State :=
@@ -196,23 +194,23 @@ def executeJmpCsr (q : State) (csr : CsrReg) (cmp : CmpFlag) : State :=
       if cmp != .always then
         q.fault (CsrCause.conditionalContextReturn cmp csr)
       else if q.inSyscall && !q.inInterrupt then
-        { (q.writeSpecial .privs (q.privsUpdate q.syscallPrivs))
-          with pc := q.special csr, inSyscall := false }
+        { q.writeCntxt (fun c => { c with ring := c.ringSc, inSc := false })
+          with pc := q.special csr }
       else
-        q.fault (CsrCause.improperReturnContext q.inSyscall q.inInterrupt csr)
+        q.fault (CsrCause.improperReturnContext q.cntxt.inSc q.cntxt.inIr csr)
     -- Interrupt extension
     | .retir =>
       if cmp != .always then
         q.fault (CsrCause.conditionalContextReturn cmp csr)
       else if q.inInterrupt then
-        let flags : CsrFlags := CsrFlags.dec q.intFlags
-        let restored : SpecWord := q.privsUpdate q.intPrivs
-        let q := ((q.writeReg .rscratch0 (q.intRscratch.extractLsb' 8 8)).writeReg
-            .rscratch1 (q.intRscratch.extractLsb' 0 8)).writeFlags flags
-        { (q.writeSpecial .privs restored)
-          with pc := q.special csr, inInterrupt := false }
+        let rscir : SpecWord := q.special .rscir
+        let flags : CsrFlags := CsrFlags.dec (q.cntxt.flagsIr.setWidth 16)
+        let q' := ((q.writeReg .rscratch0 (rscir.extractLsb' 8 8)).writeReg
+            .rscratch1 (rscir.extractLsb' 0 8)).writeFlags flags
+        { q'.writeCntxt (fun c => { c with ring := c.ringIr, inIr := false })
+          with pc := q.special csr }
       else
-        q.fault (CsrCause.improperReturnContext q.inSyscall q.inInterrupt csr)
+        q.fault (CsrCause.improperReturnContext q.cntxt.inSc q.cntxt.inIr csr)
     | _      =>
       if q.check cmp then
         { q with pc := q.special csr }
@@ -259,10 +257,10 @@ def execute (q : State) : State :=
 def step (q : State) : State :=
   if q.halted then
     q
-  else if q.intPending && q.canInterrupt then
+  else if q.cntxt.pendIr && q.canInterrupt then
     q.interrupt
   else
-    execute { q with intPending := false }
+    execute q
 
 
 end MisaSpec

@@ -17,21 +17,22 @@ def parseLimit? (s : String) : Option (Option Nat) :=
   if s == "-" then some none else s.toNat?.map some
 
 
-def fireAt (ints : List Nat) (k : Nat) (q : State) : State :=
-  if ints.contains k then { q with intPending := true } else q
+def pinAt (ints : List Nat) (k : Nat) (q : State) : State :=
+  q.applyPin (ints.contains k)
 
 
 def runSteps (ints : List Nat) (n : Nat) (k : Nat) (q : State) : State :=
   match n with
   | 0      => q
-  | n' + 1 => if q.halted then q else runSteps ints n' (k + 1) (step (fireAt ints k q))
+  | n' + 1 => if q.halted then q else runSteps ints n' (k + 1) (pinAt ints (k + 1) (step q))
 
 
 partial def runUntilHalt (ints : List Nat) (k : Nat) (q : State) : State :=
-  if q.halted then q else runUntilHalt ints (k + 1) (step (fireAt ints k q))
+  if q.halted then q else runUntilHalt ints (k + 1) (pinAt ints (k + 1) (step q))
 
 
-def runLimit (ints : List Nat) (limit : Option Nat) (q : State) : State :=
+def runLimit (ints : List Nat) (limit : Option Nat) (q0 : State) : State :=
+  let q := pinAt ints 0 q0
   match limit with
   | none   => runUntilHalt ints 0 q
   | some n => runSteps ints n 0 q
@@ -40,7 +41,7 @@ def runLimit (ints : List Nat) (limit : Option Nat) (q : State) : State :=
 partial def traceFrom (ints : List Nat) (limit : Option Nat) (k : Nat) (q : State) : IO Unit := do
   if q.halted || limit == some 0 then
     return
-  let q' := step (fireAt ints k q)
+  let q' := pinAt ints (k + 1) (step q)
   IO.println "---"
   IO.print (State.serializeDelta q q')
   traceFrom ints (limit.map (· - 1)) (k + 1) q'
@@ -53,8 +54,9 @@ def runFrom (q0 : State) (stepsArg : String) (ints : List Nat) (emit : Emit) : I
     match emit with
     | .final => IO.print (State.serialize (runLimit ints limit q0))
     | .trace =>
-      IO.print (State.serialize q0)
-      traceFrom ints limit 0 q0
+      let q := pinAt ints 0 q0
+      IO.print (State.serialize q)
+      traceFrom ints limit 0 q
     return 0
 
 

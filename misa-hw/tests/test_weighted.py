@@ -4,8 +4,10 @@ from pytest import MarkDecorator, mark, raises
 
 from misa_hw.grammar import CmpFlag, Extn, GpReg
 
-from compare import compared
-from generators import Item, Knobs, PROFILES, Program, SUBROUTINE_BASE, weighted_program
+from compare import compared, handler_entries
+from generators import (
+    INTERRUPT_BASE, Item, Knobs, PROFILES, Program, SUBROUTINE_BASE, weighted_program
+)
 from memory import MemoryLatency
 from programs import PROGRAM_BASE, jal_inst, set_inst
 from spec import SpecDriver
@@ -15,8 +17,24 @@ from target import Target
 pytestmark: MarkDecorator = mark.random
 
 
+INTERRUPTS: Knobs = next(knobs for knobs in PROFILES if (knobs.interrupts))
+
+
 def profile_label(value: object) -> str:
     return value.name if (isinstance(value, Knobs)) else str(value)
+
+
+def oracle_run(spec: SpecDriver, program: Program, interrupts: tuple) -> list:
+    return spec.q0(program.image(), program.memmap, program.knobs.extns, steps = program.steps,
+                   interrupts = interrupts, trace = True)
+
+
+def landable_steps(spec: SpecDriver, program: Program) -> tuple:
+    if (not program.interrupts):
+        return ()
+    states: list = oracle_run(spec, program, program.interrupts)
+    end: int = len(states) - (1 if (states[-1].halted) else 0)
+    return tuple(step for step in program.interrupts if (step < end))
 
 
 def test_every_profile_describes_a_program_which_can_be_built() -> None:
@@ -47,6 +65,7 @@ def test_a_profile_produces_the_instruction_classes_it_asks_for(knobs: Knobs) ->
     assert ("syscall" in kinds) == knobs.syscalls
     assert ("mpu" in kinds) == bool(knobs.weights()["mpu"])
     assert ("extns" in kinds) == bool(knobs.weights()["extns"])
+    assert bool(kinds & {"mask", "unmask"}) == bool(knobs.weights()["mask"])
     assert bool(kinds & set(knobs.faults())) == bool(knobs.fault_probability), (
         f"the {knobs.name} profile asks for a fault probability of {knobs.fault_probability} "
         f"and produced the classes {sorted(kinds)}"
@@ -56,8 +75,12 @@ def test_a_profile_produces_the_instruction_classes_it_asks_for(knobs: Knobs) ->
 @mark.parametrize("knobs, problem", [
     (dict(user_mode = True, extns = Extn.SYSCALL), "Privilege Extension disabled"),
     (dict(syscalls = True, extns = Extn.PRIVILEGE), "System Call Extension disabled"),
-    (dict(call_depth = 2, stack = False), "nowhere to save its return address")
-], ids = ["user-without-privilege", "syscall-without-syscall", "nested-without-stack"])
+    (dict(call_depth = 2, stack = False), "nowhere to save its return address"),
+    (dict(interrupts = 2, extns = Extn.DYNAMICHW | Extn.SYSCALL), "every edge is discarded"),
+    (dict(interrupts = 2, dynamic = True), "latched by one implementation"),
+    (dict(interrupts = 2, stack = False), "saves the context it nests on the stack")
+], ids = ["user-without-privilege", "syscall-without-syscall", "nested-without-stack",
+          "edges-without-interrupt", "edges-with-extns-writes", "edges-without-stack"])
 def test_a_profile_which_contradicts_itself_is_refused(knobs: dict, problem: str) -> None:
     with raises(ValueError, match = problem):
         Knobs("impossible", "a profile which cannot be built", **knobs)
@@ -113,10 +136,34 @@ def test_a_weighted_program_runs_the_same_way(target: Target, spec: SpecDriver,
                                               knobs: Knobs, profile_seed: int) -> None:
     program: Program = weighted_program(knobs, profile_seed)
     states: list = compared(compare_mode, target, spec, program.image(), program.memmap,
-                            steps = program.steps, extns = knobs.extns, latency = latency)
+                            steps = program.steps, extns = knobs.extns, latency = latency,
+                            interrupts = landable_steps(spec, program))
 
     assert states[-1].halted, (
         f"the {knobs.name} program of seed {profile_seed} did not halt in {program.steps} "
         f"instructions. Its control flow only moves forward, so it should have reached either "
         f"its own HALT or the one in the fault handler"
+    )
+
+
+
+def test_the_interrupts_profile_takes_and_nests_interrupts(spec: SpecDriver) -> None:
+    taken: int = 0
+    nested: int = 0
+    for seed in range(8):
+        program: Program = weighted_program(INTERRUPTS, seed)
+        handler_end: int = INTERRUPT_BASE + 2 * len(program.handler)
+        states: list = oracle_run(spec, program, landable_steps(spec, program))
+
+        assert states[-1].halted
+        taken += handler_entries(states, INTERRUPT_BASE)
+        nested += sum(
+            1 for state in states if (state.pc == INTERRUPT_BASE)
+            and (INTERRUPT_BASE <= state.csrs["retir"] < handler_end)
+        )
+
+    assert taken, "the profile's edges are never taken, so it tests only the latch"
+    assert nested, (
+        "no seed takes an interrupt inside the handler, so the profile never exercises the "
+        "nesting its handler is built for"
     )

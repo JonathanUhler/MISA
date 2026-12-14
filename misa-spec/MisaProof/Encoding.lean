@@ -63,10 +63,11 @@ theorem GpReg.dec_isSome (n : HalfWord) : (GpReg.dec n).isSome = true :=
 -- The reserved special register encodings do not decode
 theorem CsrReg.dec_eq_none_iff (n : HalfWord) :
     CsrReg.dec n = none
-      <-> (n = 0b0000#4 \/ n = 0b0111#4 \/ 0b1100#4 <= n) :=
+      <-> (n = 0b0000#4 \/ n = 0b0111#4 \/ (0b1100#4 <= n /\ n <= 0b1110#4)) :=
   of_decide_eq_true (forall_halfWord
     (fun m =>
-      decide (CsrReg.dec m = none <-> (m = 0b0000#4 \/ m = 0b0111#4 \/ 0b1100#4 <= m)))
+      decide (CsrReg.dec m = none
+        <-> (m = 0b0000#4 \/ m = 0b0111#4 \/ (0b1100#4 <= m /\ m <= 0b1110#4))))
     (by decide) n)
 
 
@@ -362,16 +363,17 @@ theorem CsrCause.enc_respects_writeMask (c : CsrCause) :
   bv_decide
 
 
--- The extended status of an improper return context holds the two context bits and the target CSR
-theorem CsrCause.improperReturnContext_status (inSyscall : Bool) (inInterrupt : Bool)
+-- The extended status of an improper return context holds the two raw CNTXT context bits and the
+-- target CSR
+theorem CsrCause.improperReturnContext_status (inSc : Bool) (inIr : Bool)
     (csr : CsrReg) :
-    let s := (CsrCause.improperReturnContext inSyscall inInterrupt csr).status
-    s.getLsbD 0 = inSyscall
-      /\ s.getLsbD 1 = inInterrupt
+    let s := (CsrCause.improperReturnContext inSc inIr csr).status
+    s.getLsbD 0 = inSc
+      /\ s.getLsbD 1 = inIr
       /\ s.getLsbD 2 = false
       /\ s.getLsbD 3 = false
       /\ s.extractLsb' 4 4 = csr.enc := by
-  cases inSyscall <;> cases inInterrupt <;> cases csr <;> decide
+  cases inSc <;> cases inIr <;> cases csr <;> decide
 
 
 -- The extended status of a conditional context return holds the comparison and the target CSR
@@ -427,13 +429,14 @@ theorem CsrCause.vectorWrite_status (addr : AddrWord) :
   bv_decide
 
 
--- The extended status of an improper system call holds the two context bits and nothing else
-theorem CsrCause.improperSystemCall_status (inSyscall : Bool) (inInterrupt : Bool) :
-    let s := (CsrCause.improperSystemCall inSyscall inInterrupt).status
-    s.getLsbD 0 = inSyscall
-      /\ s.getLsbD 1 = inInterrupt
+-- The extended status of an improper system call holds the two raw CNTXT context bits and nothing
+-- else
+theorem CsrCause.improperSystemCall_status (inSc : Bool) (inIr : Bool) :
+    let s := (CsrCause.improperSystemCall inSc inIr).status
+    s.getLsbD 0 = inSc
+      /\ s.getLsbD 1 = inIr
       /\ s.extractLsb' 2 6 = 0b000000#6 := by
-  cases inSyscall <;> cases inInterrupt <;> decide
+  cases inSc <;> cases inIr <;> decide
 
 
 -- The decode of the encode of a CsrFlags is that CsrFlags
@@ -491,6 +494,78 @@ theorem CsrFlags.eval_table (f : CsrFlags) :
       /\ f.eval .aboveEqual   = f.c := by
   cases f with
   | mk z c n v => cases z <;> cases c <;> cases n <;> cases v <;> decide
+
+
+-- Decoding CNTXT reads only the implemented bits, and encoding leaves every other bit zero
+theorem CsrCntxt.enc_dec (n : SpecWord) : (CsrCntxt.dec n).enc = n &&& CsrReg.cntxt.writeMask := by
+  simp only [CsrCntxt.enc, CsrCntxt.dec, CsrReg.writeMask]
+  bv_decide
+
+
+-- A CNTXT write can only change implemented bits, whatever extensions are enabled
+theorem CsrCntxt.writeMask_implemented (e : CsrExtns) :
+    CsrCntxt.writeMask e &&& ~~~ CsrReg.cntxt.writeMask = 0x0000#16 := by
+  cases e with
+  | mk dynamichw syscall privilege interrupt =>
+    cases dynamichw <;> cases syscall <;> cases privilege <;> cases interrupt <;> decide
+
+
+-- A CNTXT write never changes PendIr, whatever extensions are enabled
+theorem CsrCntxt.writeMask_pendIr (e : CsrExtns) : (CsrCntxt.writeMask e).getLsbD 2 = false := by
+  cases e with
+  | mk dynamichw syscall privilege interrupt =>
+    cases dynamichw <;> cases syscall <;> cases privilege <;> cases interrupt <;> decide
+
+
+-- Merging a write into a CNTXT value with no reserved bit set leaves no reserved bit set
+theorem CsrCntxt.merge_masked (old : SpecWord) (v : SpecWord) (e : CsrExtns)
+    (h : old &&& ~~~ CsrReg.cntxt.writeMask = 0x0000#16) :
+    CsrCntxt.merge old v e &&& ~~~ CsrReg.cntxt.writeMask = 0x0000#16 := by
+  have hm := CsrCntxt.writeMask_implemented e
+  simp only [CsrCntxt.merge, CsrReg.writeMask] at *
+  bv_decide
+
+
+-- The fields of CNTXT after a write of the fields c'. A field takes its new value only if every
+-- extension it belongs to is enabled, and PendIr always keeps its old value.
+def CsrCntxt.applyWrite (old : CsrCntxt) (c' : CsrCntxt) (e : CsrExtns) : CsrCntxt :=
+  { ring    := if e.privilege then c'.ring else old.ring,
+    enIr    := if e.interrupt then c'.enIr else old.enIr,
+    pendIr  := old.pendIr,
+    flagsIr := if e.interrupt then c'.flagsIr else old.flagsIr,
+    ringIr  := if e.interrupt && e.privilege then c'.ringIr else old.ringIr,
+    inIr    := if e.interrupt then c'.inIr else old.inIr,
+    ringSc  := if e.syscall && e.privilege then c'.ringSc else old.ringSc,
+    inSc    := if e.syscall then c'.inSc else old.inSc }
+
+
+-- Merging a write into a CNTXT value through the write mask is the field-level write above
+theorem CsrCntxt.dec_merge (old : SpecWord) (c' : CsrCntxt) (e : CsrExtns) :
+    CsrCntxt.dec (CsrCntxt.merge old (c'.enc &&& CsrReg.cntxt.writeMask) e)
+      = CsrCntxt.applyWrite (CsrCntxt.dec old) c' e := by
+  cases e with
+  | mk dynamichw syscall privilege interrupt =>
+    cases syscall <;> cases privilege <;> cases interrupt <;>
+      (simp only [CsrCntxt.dec, CsrCntxt.merge, CsrCntxt.writeMask, CsrCntxt.enc, CsrReg.writeMask,
+                  CsrCntxt.applyWrite, CsrCntxt.mk.injEq]
+       bv_decide)
+
+
+-- Setting or clearing PendIr changes no other CNTXT field
+theorem CsrCntxt.dec_pendIr (old : SpecWord) (b : Bool) :
+    CsrCntxt.dec ((old &&& ~~~0x0004#16) ||| (if b then 0x0004#16 else 0x0000#16))
+      = { CsrCntxt.dec old with pendIr := b } := by
+  cases b <;>
+    (simp only [CsrCntxt.dec, CsrCntxt.mk.injEq]
+     bv_decide)
+
+
+-- Merging a write into CNTXT never changes PendIr
+theorem CsrCntxt.merge_pendIr (old : SpecWord) (v : SpecWord) (e : CsrExtns) :
+    (CsrCntxt.dec (CsrCntxt.merge old v e)).pendIr = (CsrCntxt.dec old).pendIr := by
+  have hm := CsrCntxt.writeMask_pendIr e
+  simp only [CsrCntxt.dec, CsrCntxt.merge] at *
+  bv_decide
 
 
 end MisaSpec

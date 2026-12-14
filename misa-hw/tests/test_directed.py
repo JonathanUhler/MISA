@@ -4,7 +4,9 @@ from types import ModuleType
 
 from pytest import MarkDecorator, mark
 
-from misa_hw.grammar import AccessKind, CmpFlag, CsrReg, Extn, FaultKind, GpReg, Op, OverflowKind
+from misa_hw.grammar import (
+    AccessKind, CmpFlag, CntxtField, CsrReg, Extn, FaultKind, GpReg, Op, OverflowKind
+)
 
 from compare import (
     Directed, EVERYTHING, describe_cause, expect_fault, expect_no_fault, handler_index, state_at
@@ -24,7 +26,8 @@ from programs import (
     syscall_inst, wsr_inst
 )
 from state import (
-    CSR_WRITE_MASKS, MisaState, RESERVED_CSRS, USER_READABLE_CSRS, USER_WRITABLE_CSRS
+    CSR_WRITE_MASKS, MisaState, RESERVED_CSRS, USER_READABLE_CSRS, USER_WRITABLE_CSRS,
+    cntxt_merge, cntxt_write_mask
 )
 from target import RunResult
 
@@ -33,7 +36,7 @@ pytestmark: MarkDecorator = mark.subset
 
 CATALOGUE: dict = {
     "DEC": 10, "ALU": 8, "MEM": 13, "FLT": 13, "VEC": 8,
-    "CSR": 7, "SC": 11, "INT": 11, "PRV": 15, "DHW": 5, "RST": 5
+    "CSR": 7, "SC": 11, "INT": 11, "PRV": 15, "DHW": 5, "RST": 5, "CX": 32
 }
 
 CATALOGUE_MODULES: tuple = ("test_directed", "test_interrupts")
@@ -172,8 +175,11 @@ GATED_CSR_WORDS: tuple = (
     (rsr_inst(CsrReg.RETIR, GpReg.RA, GpReg.RB), NO_INTERRUPT, "rsr-retir"),
     (wsr_inst(CsrReg.RETIR, GpReg.RA, GpReg.RB), NO_INTERRUPT, "wsr-retir"),
     (jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RETIR), NO_INTERRUPT, "jmp-retir"),
-    (rsr_inst(CsrReg.PRIVS, GpReg.RA, GpReg.RB), NO_PRIVILEGE, "rsr-privs"),
-    (wsr_inst(CsrReg.PRIVS, GpReg.RA, GpReg.RB), NO_PRIVILEGE, "wsr-privs"),
+    (rsr_inst(CsrReg.RSCIR, GpReg.RA, GpReg.RB), NO_INTERRUPT, "rsr-rscir"),
+    (wsr_inst(CsrReg.RSCIR, GpReg.RA, GpReg.RB), NO_INTERRUPT, "wsr-rscir"),
+    (rsr_inst(CsrReg.CNTXT, GpReg.RA, GpReg.RB), Extn.DYNAMICHW, "rsr-cntxt"),
+    (wsr_inst(CsrReg.CNTXT, GpReg.RA, GpReg.RB), Extn.DYNAMICHW, "wsr-cntxt"),
+    (jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.CNTXT), Extn.DYNAMICHW, "jmp-cntxt"),
     (rsr_inst(CsrReg.MPUCF, GpReg.RA, GpReg.RB), NO_PRIVILEGE, "rsr-mpucf"),
     (wsr_inst(CsrReg.MPUCF, GpReg.RA, GpReg.RB), NO_PRIVILEGE, "wsr-mpucf")
 )
@@ -854,7 +860,7 @@ def test_flt_11_an_invalid_access_is_raised_without_the_privilege_extension(
     expect_fault(states, FaultKind.INVALID_ACCESS, AccessKind.WRITE, at = addr_of(3))
 
 
-FAULT_PRESERVED: tuple = ("cause", "fault", "privs", "pc")
+FAULT_PRESERVED: tuple = ("cause", "fault", "cntxt", "pc")
 UNCHANGED_CASES: tuple = (
     ((ILLEGAL_WORD,), EVERYTHING, DEFAULT_EXTNS, "illegal"),
     ((set_inst(GpReg.RA, 0xFF), set_inst(GpReg.RB, 0xFF),
@@ -868,13 +874,17 @@ UNCHANGED_CASES: tuple = (
 
 
 @mark.parametrize("words, memmap, extns, name", UNCHANGED_CASES, ids = label)
-def test_flt_12_a_fault_changes_only_cause_fault_privs_and_the_program_counter(
+def test_flt_12_a_fault_changes_only_cause_fault_the_ring_bit_and_the_program_counter(
         directed: Directed, words: tuple, memmap: MemMap, extns: int, name: str) -> None:
     states: list = directed.run(directed_image(words), memmap, extns = extns)
     index: int = handler_index(states)
     changed: set = {
         field for field, _, _ in states[index - 1].diff(states[index])
     }
+    cntxt_change: int = states[index - 1].csrs["cntxt"] ^ states[index].csrs["cntxt"]
+
+    assert cntxt_change & ~CntxtField.RING == 0, \
+        f"entering the fault handler changed CNTXT bits {cntxt_change:#06x} other than the ring bit"
 
     assert changed <= set(FAULT_PRESERVED), (
         f"entering the fault handler changed {sorted(changed - set(FAULT_PRESERVED))}, and the "
@@ -890,19 +900,19 @@ def test_flt_13_a_fault_inside_a_system_call_context_stays_in_it(directed: Direc
     states: list = directed.run(image)
     entry: MisaState = expect_fault(states, FaultKind.ILLEGAL, at = SYSCALL_BASE)
 
-    assert entry.in_syscall, \
+    assert entry.in_sc, \
         "a fault must not change whether the processor is in a system call context"
-    assert not entry.in_interrupt
+    assert not entry.in_ir
 
 
 def test_flt_13_a_fault_inside_an_interrupt_context_stays_in_it(directed: Directed) -> None:
     image: bytes = directed_image((ILLEGAL_WORD,))
-    state: MisaState = directed.seed(image, in_interrupt = True)
+    state: MisaState = directed.seed(image, cntxt = CntxtField.IN_IR)
 
     states: list = directed.resume(state, image, steps = 1)
     entry: MisaState = expect_fault(states, FaultKind.ILLEGAL)
 
-    assert entry.in_interrupt, (
+    assert entry.in_ir, (
         "being in an interrupt context is what masks interrupts, so a fault taken in one has to "
         "leave the fault handler masked as well"
     )
@@ -963,8 +973,8 @@ def test_vec_03_an_unreadable_fault_vector_loses_the_original_cause(directed: Di
         "the cause of the original fault is overwritten by the cause of the vector read and is "
         "unrecoverable"
     )
-    assert states[-1].masked_csr("privs") == 0x0000, (
-        "the processor sets PRIVS.R to 0 before it reads the vector, so a fault taken in User "
+    assert states[-1].ring == 0, (
+        "the processor sets CNTXT.Ring to 0 before it reads the vector, so a fault taken in User "
         "Mode must halt in Machine Mode"
     )
 
@@ -978,7 +988,7 @@ def test_vec_04_an_unreadable_syscall_vector_discards_the_entry(directed: Direct
 
     assert entry.csrs["retsc"] == 0x0000, \
         "the entry is discarded along with the rest of the event that raised the fault"
-    assert not entry.in_syscall, "the discarded entry must not leave a system call context"
+    assert not entry.in_sc, "the discarded entry must not leave a system call context"
 
 
 @mark.parametrize("low, high, kind, name", VECTOR_READS, ids = label)
@@ -1000,7 +1010,7 @@ def test_vec_07_a_vector_read_ignores_the_mpu(directed: Directed) -> None:
                                     at = addr_of(len(USER_MODE_WORDS)))
 
     assert not entry.halted, "the vector read must succeed; vector reads are Machine Mode"
-    assert entry.masked_csr("privs") == 0x0000, "the fault handler is entered in Machine Mode"
+    assert entry.ring == 0, "the fault handler is entered in Machine Mode"
 
 
 def test_vec_08_each_handler_entry_reads_only_its_own_vector(directed: Directed) -> None:
@@ -1035,8 +1045,9 @@ CSR_READ_BACK: tuple = (
     (CsrReg.FAULT, 0xFFFF, (), "fault"),
     (CsrReg.RETSC, 0xFFFF, (), "retsc"),
     (CsrReg.RETIR, 0xFFFF, (), "retir"),
-    (CsrReg.PRIVS, 0x0001, MPU_PROGRAM_WORDS, "privs"),
-    (CsrReg.MPUCF, 0xFFFF, (), "mpucf")
+    (CsrReg.RSCIR, 0xFFFF, (), "rscir"),
+    (CsrReg.MPUCF, 0xFFFF, (), "mpucf"),
+    (CsrReg.CNTXT, CSR_WRITE_MASKS["cntxt"] & ~CntxtField.PEND_IR, MPU_PROGRAM_WORDS, "cntxt")
 )
 
 
@@ -1107,7 +1118,7 @@ def test_csr_05_a_successful_halt_or_syscall_does_not_update_fault(directed: Dir
     index: int = handler_index(states)
 
     assert states[index].csrs["fault"] == PROGRAM_BASE, "the illegal instruction set FAULT"
-    assert states[-1].halted and states[-1].in_syscall, "the syscall and the HALT both ran"
+    assert states[-1].halted and states[-1].in_sc, "the syscall and the HALT both ran"
     assert all(state.csrs["fault"] == PROGRAM_BASE for state in states[index:]), (
         "successful execution of HALT and SYSCALL must not update FAULT, so it still names the "
         "instruction which faulted"
@@ -1171,9 +1182,9 @@ def test_sc_01_a_syscall_enters_its_handler_with_the_documented_state(
     assert entry.masked_csr("cause") == cause_word(FaultKind.HALT, SYSCALL_CODE), \
         "CAUSE is the RS operand in the extended status over the Halt instruction type"
     assert entry.csrs["retsc"] == addr_of(len(words)), "RETSC is the address after the SYSCALL"
-    assert entry.masked_csr("privs") == 0x0000, "the handler is entered in Machine Mode"
-    assert entry.syscall_privs == USER_MODE, "the ring bit the call was made from is saved"
-    assert entry.in_syscall and not entry.in_interrupt
+    assert entry.ring == 0, "the handler is entered in Machine Mode"
+    assert entry.ring_sc == 1, "the ring bit the call was made from is saved in CNTXT.RingSc"
+    assert entry.in_sc and not entry.in_ir
     assert entry.csrs["fault"] == 0x0000, "a successful SYSCALL does not touch FAULT"
     assert entry.gp_regs[GpReg.RA] == SYSCALL_CODE, "the general purpose registers are untouched"
 
@@ -1186,7 +1197,7 @@ def test_sc_02_a_syscall_without_the_exception_bit_is_a_halt(directed: Directed)
     assert final.halted, "HALT is terminal"
     assert final.pc == addr_of(1), "a halted processor does not advance past the HALT"
     assert final.masked_csr("cause") == cause_word(FaultKind.HALT, SYSCALL_CODE)
-    assert not final.in_syscall, "no handler was entered"
+    assert not final.in_sc, "no handler was entered"
 
 
 def test_sc_03_a_syscall_inside_a_system_call_context_is_improper(directed: Directed) -> None:
@@ -1197,12 +1208,12 @@ def test_sc_03_a_syscall_inside_a_system_call_context_is_improper(directed: Dire
     entry: MisaState = expect_fault(states, FaultKind.IMPROPER_SYSCALL,
                                     context_status(True, False), at = SYSCALL_BASE)
 
-    assert entry.in_syscall, "the fault handler runs in the context the fault was detected in"
+    assert entry.in_sc, "the fault handler runs in the context the fault was detected in"
 
 
 def test_sc_04_a_syscall_inside_an_interrupt_context_is_improper(directed: Directed) -> None:
     image: bytes = directed_image((syscall_inst(GpReg.R0),))
-    state: MisaState = directed.seed(image, in_interrupt = True)
+    state: MisaState = directed.seed(image, cntxt = CntxtField.IN_IR)
 
     states: list = directed.resume(state, image, steps = 1)
     expect_fault(states, FaultKind.IMPROPER_SYSCALL, context_status(False, True))
@@ -1212,7 +1223,7 @@ def test_sc_05_an_improper_syscall_outranks_the_entry_faults(directed: Directed)
     image: bytes = directed_image((halt_inst(),),
                                   vectors = {RESET_VECTOR: syscall_inst(GpReg.R0)})
     memmap: MemMap = memmap_hole(SYSCALL_VECTOR, SYSCALL_VECTOR + 1)
-    state: MisaState = directed.seed(image, memmap, pc = RESET_VECTOR, in_syscall = True)
+    state: MisaState = directed.seed(image, memmap, pc = RESET_VECTOR, cntxt = CntxtField.IN_SC)
 
     states: list = directed.resume(state, image, memmap, steps = 1)
     expect_fault(states, FaultKind.IMPROPER_SYSCALL, context_status(True, False),
@@ -1228,7 +1239,7 @@ def test_sc_06_a_syscall_whose_link_would_overflow_faults(directed: Directed) ->
     entry: MisaState = expect_fault(states, FaultKind.ADDR_OVERFLOW, OverflowKind.LINK,
                                     at = RESET_VECTOR)
 
-    assert entry.csrs["retsc"] == 0x0000 and not entry.in_syscall, \
+    assert entry.csrs["retsc"] == 0x0000 and not entry.in_sc, \
         "the discarded entry leaves RETSC and the context alone"
 
 
@@ -1241,7 +1252,7 @@ def test_sc_07_a_return_outside_a_system_call_context_is_improper(directed: Dire
 def test_sc_08_a_return_from_a_syscall_inside_an_interrupt_is_improper(
         directed: Directed) -> None:
     image: bytes = directed_image((jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RETSC),))
-    state: MisaState = directed.seed(image, in_syscall = True, in_interrupt = True)
+    state: MisaState = directed.seed(image, cntxt = CntxtField.IN_SC | CntxtField.IN_IR)
 
     states: list = directed.resume(state, image, steps = 1)
     expect_fault(states, FaultKind.IMPROPER_RETURN,
@@ -1278,7 +1289,7 @@ def test_sc_09_a_conditional_context_return_faults_inside_the_context_too(
         blocks = {SYSCALL_BASE: (jmp_csr_inst(CmpFlag.NOT_EQUAL, CsrReg.RETSC),)}
     )
 
-    assert not state_at(directed.run(image), addr_of(1)).in_syscall, \
+    assert not state_at(directed.run(image), addr_of(1)).in_sc, \
         "the ALWAYS form of the same return succeeds and leaves the context"
 
     states: list = directed.run(conditional)
@@ -1303,10 +1314,9 @@ def test_sc_11_a_return_from_a_syscall_restores_the_saved_ring_bit(directed: Dir
     states: list = directed.run(image)
     returned: MisaState = state_at(states, addr_of(len(words)))
 
-    assert returned.masked_csr("privs") == USER_MODE, \
-        "the ring bit is restored to its value before the SYSCALL"
-    assert not returned.in_syscall, "and the context is left"
-    assert returned.syscall_privs == USER_MODE, "the saved slot itself is not cleared"
+    assert returned.ring == 1, "the ring bit is restored to its value before the SYSCALL"
+    assert not returned.in_sc, "and the context is left"
+    assert returned.ring_sc == 1, "CNTXT.RingSc itself is not cleared"
 
 
 SAVED_RSCRATCH: int = 0x1234
@@ -1319,8 +1329,8 @@ def test_int_02_a_return_restores_the_automatically_saved_registers(
         (jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RETIR),), blocks = {SECOND_BASE: (halt_inst(),)}
     )
     state: MisaState = directed.seed(
-        image, in_interrupt = True, int_rscratch = SAVED_RSCRATCH, int_flags = ALL_FLAGS,
-        csrs = {"retir": SECOND_BASE, "flags": 0x0000},
+        image, cntxt = CntxtField.IN_IR | (ALL_FLAGS << 8),
+        csrs = {"retir": SECOND_BASE, "rscir": SAVED_RSCRATCH, "flags": 0x0000},
         regs = {GpReg.RSCRATCH0: LIVE_RSCRATCH[0], GpReg.RSCRATCH1: LIVE_RSCRATCH[1]}
     )
 
@@ -1330,8 +1340,8 @@ def test_int_02_a_return_restores_the_automatically_saved_registers(
     assert returned.gp_regs[GpReg.RSCRATCH0] == SAVED_RSCRATCH >> 8
     assert returned.gp_regs[GpReg.RSCRATCH1] == SAVED_RSCRATCH & 0xFF
     assert returned.masked_csr("flags") == ALL_FLAGS, \
-        "RSCRATCH0, RSCRATCH1 and FLAGS are restored from storage software cannot address"
-    assert not returned.in_interrupt, "and the interrupt context is left"
+        "RSCRATCH0 and RSCRATCH1 are restored from RSCIR, and FLAGS from CNTXT.FlagsIr"
+    assert not returned.in_ir, "and the interrupt context is left"
     assert states[-1].halted
 
 
@@ -1340,16 +1350,15 @@ def test_int_03_a_return_restores_the_ring_bit_from_its_own_slot(directed: Direc
         (jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RETIR),), blocks = {SECOND_BASE: (halt_inst(),)}
     )
     state: MisaState = directed.seed(
-        image, in_interrupt = True, int_privs = USER_MODE, syscall_privs = 0x0000,
-        csrs = {"retir": SECOND_BASE, "privs": 0x0000}
+        image, cntxt = CntxtField.IN_IR | CntxtField.RING_IR, csrs = {"retir": SECOND_BASE}
     )
 
     states: list = directed.resume(state, image)
     returned: MisaState = state_at(states, SECOND_BASE)
 
-    assert returned.masked_csr("privs") == USER_MODE, (
-        "the interrupt return restores the ring bit from the interrupt slot, not from the system "
-        "call slot, which holds Machine Mode here"
+    assert returned.ring == 1, (
+        "the interrupt return restores the ring bit from CNTXT.RingIr, not from CNTXT.RingSc, "
+        "which holds Machine Mode here"
     )
     expect_fault(states, FaultKind.PRIV_ACCESS, AccessKind.EXECUTE, at = SECOND_BASE)
 
@@ -1364,21 +1373,20 @@ def test_int_04_the_two_context_returns_restore_independent_ring_bits(
         }
     )
     state: MisaState = directed.seed(
-        image, in_syscall = True, in_interrupt = True, int_privs = 0x0000,
-        syscall_privs = USER_MODE,
-        csrs = {"retir": SECOND_BASE, "retsc": THIRD_BASE, "privs": 0x0000}
+        image, cntxt = CntxtField.IN_SC | CntxtField.IN_IR | CntxtField.RING_SC,
+        csrs = {"retir": SECOND_BASE, "retsc": THIRD_BASE}
     )
 
     states: list = directed.resume(state, image)
     from_interrupt: MisaState = state_at(states, SECOND_BASE)
     from_syscall: MisaState = state_at(states, THIRD_BASE)
 
-    assert from_interrupt.masked_csr("privs") == 0x0000, "the interrupt was taken in Machine Mode"
-    assert not from_interrupt.in_interrupt and from_interrupt.in_syscall, \
+    assert from_interrupt.ring == 0, "the interrupt was taken in Machine Mode"
+    assert not from_interrupt.in_ir and from_interrupt.in_sc, \
         "leaving the interrupt context leaves the system call context it nested inside"
-    assert from_syscall.masked_csr("privs") == USER_MODE, \
+    assert from_syscall.ring == 1, \
         "the system call return restores the ring bit the call was made from"
-    assert not from_syscall.in_syscall
+    assert not from_syscall.in_sc
 
 
 def test_int_05_a_return_outside_an_interrupt_context_is_improper(directed: Directed) -> None:
@@ -1413,7 +1421,7 @@ USER_ALLOWED: dict = {
     "rsr": USER_READABLE_CSRS, "wsr": USER_WRITABLE_CSRS, "jmp": USER_READABLE_CSRS
 }
 USER_JMP_TARGETS: dict = {
-    CsrReg.SADDR: 0x0000, CsrReg.RADDR: 0x0000, CsrReg.FLAGS: 0x0000, CsrReg.PRIVS: USER_MODE
+    CsrReg.SADDR: 0x0000, CsrReg.RADDR: 0x0000, CsrReg.FLAGS: 0x0000, CsrReg.CNTXT: USER_MODE
 }
 
 
@@ -1429,7 +1437,7 @@ def user_mode_words(regions: tuple) -> tuple:
     words: tuple = ()
     for region in regions:
         words += csr_write_words(CsrReg.MPUCF, region)
-    return words + csr_write_words(CsrReg.PRIVS, USER_MODE)
+    return words + csr_write_words(CsrReg.CNTXT, USER_MODE)
 
 
 def test_prv_01_halt_in_user_mode_is_a_privileged_instruction(directed: Directed) -> None:
@@ -1462,14 +1470,14 @@ def test_prv_02_user_mode_reaches_only_the_registers_the_manual_lists(directed: 
 
 
 def test_prv_03_user_mode_cannot_write_the_registers_it_can_read(directed: Directed) -> None:
-    assert CsrReg.PRIVS in USER_READABLE_CSRS and CsrReg.PRIVS not in USER_WRITABLE_CSRS, \
-        "PRIVS is readable but not writable from User Mode"
+    assert CsrReg.CNTXT in USER_READABLE_CSRS and CsrReg.CNTXT not in USER_WRITABLE_CSRS, \
+        "CNTXT is readable but not writable from User Mode"
 
-    readable: tuple = USER_MODE_WORDS + (rsr_inst(CsrReg.PRIVS, GpReg.RA, GpReg.RB),)
+    readable: tuple = USER_MODE_WORDS + (rsr_inst(CsrReg.CNTXT, GpReg.RA, GpReg.RB),)
     states: list = directed.run(directed_image(readable), steps = len(readable))
     assert states[-1].gp_regs[GpReg.RB] == USER_MODE, "the ring bit reads back as User Mode"
 
-    writable: tuple = USER_MODE_WORDS + (wsr_inst(CsrReg.PRIVS, GpReg.R0, GpReg.R0),)
+    writable: tuple = USER_MODE_WORDS + (wsr_inst(CsrReg.CNTXT, GpReg.R0, GpReg.R0),)
     expect_fault(directed.run(directed_image(writable), steps = len(writable)),
                  FaultKind.PRIV_INSTRUCTION, at = addr_of(len(writable) - 1))
 
@@ -1508,7 +1516,7 @@ def test_prv_05_a_privileged_instruction_outranks_both_control_event_faults(
 
 
 def test_prv_06_the_mpu_grants_nothing_after_reset(directed: Directed) -> None:
-    words: tuple = csr_write_words(CsrReg.PRIVS, USER_MODE) + (halt_inst(),)
+    words: tuple = csr_write_words(CsrReg.CNTXT, USER_MODE) + (halt_inst(),)
     states: list = directed.run(directed_image(words))
 
     assert states[0].mpu_regions == (0x0000,) * 4, "all four regions reset to zero"
@@ -1619,7 +1627,7 @@ def test_prv_11_a_region_write_governs_the_instructions_after_it(directed: Direc
     settled: MisaState = state_at(states, addr_of(6))
     assert settled.mpu_regions[1] == region, \
         "the region register is written on the step the WSR takes, not a later one"
-    assert settled.masked_csr("privs") == 0x0000, \
+    assert settled.ring == 0, \
         "and the WSR which follows it still runs in Machine Mode"
 
     if (not allowed):
@@ -1652,15 +1660,15 @@ def test_prv_12_an_mpu_denial_names_the_access_it_refused(directed: Directed, ca
 def test_prv_13_a_disabled_privilege_extension_behaves_as_machine_mode(
         directed: Directed) -> None:
     image: bytes = directed_image(load_words(DATA_BASE) + (halt_inst(),), data = MEM_DATA)
-    state: MisaState = directed.seed(image, extns = NO_PRIVILEGE, csrs = {"privs": USER_MODE})
+    state: MisaState = directed.seed(image, extns = NO_PRIVILEGE, cntxt = USER_MODE)
 
     states: list = directed.resume(state, image)
     final: MisaState = expect_no_fault(states)
 
     assert final.halted and final.gp_regs[GpReg.RC] == MEM_PATTERN[0], \
         "the fetches and the load all behaved as though in Machine Mode"
-    assert final.masked_csr("privs") == USER_MODE, \
-        "disabling the extension does not clear PRIVS"
+    assert final.ring == 1, \
+        "disabling the extension does not clear CNTXT.Ring"
 
 
 def test_prv_14_a_context_return_without_the_extension_does_not_restore_the_ring_bit(
@@ -1669,46 +1677,44 @@ def test_prv_14_a_context_return_without_the_extension_does_not_restore_the_ring
         (jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RETSC),), blocks = {SECOND_BASE: (halt_inst(),)}
     )
     state: MisaState = directed.seed(
-        image, extns = NO_PRIVILEGE, in_syscall = True, syscall_privs = USER_MODE,
-        csrs = {"privs": 0x0000, "retsc": SECOND_BASE}
+        image, extns = NO_PRIVILEGE, cntxt = CntxtField.IN_SC | CntxtField.RING_SC,
+        csrs = {"retsc": SECOND_BASE}
     )
 
     states: list = directed.resume(state, image)
     returned: MisaState = state_at(states, SECOND_BASE)
 
-    assert returned.masked_csr("privs") == 0x0000, (
+    assert returned.ring == 0, (
         "a context return performed while the Privilege Extension is disabled must not restore "
         "the saved ring bit"
     )
-    assert not returned.in_syscall and states[-1].halted, "the return itself still happened"
+    assert not returned.in_sc and states[-1].halted, "the return itself still happened"
 
 
-@mark.parametrize("saved", [0x0000, USER_MODE], ids = ["machine", "user"])
-def test_prv_15_a_write_inside_a_context_does_not_survive_the_return(directed: Directed,
-                                                                     saved: int) -> None:
+@mark.parametrize("saved", [0, 1], ids = ["machine", "user"])
+def test_prv_15_a_ring_write_inside_a_context_does_not_survive_the_return(directed: Directed,
+                                                                          saved: int) -> None:
+    context: int = CntxtField.IN_SC | (CntxtField.RING_SC if (saved) else 0)
     image: bytes = directed_image(
-        csr_write_words(CsrReg.PRIVS, USER_MODE),
+        csr_write_words(CsrReg.CNTXT, context | USER_MODE),
         blocks = {
             HANDLER_BASE: (jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RETSC),),
             SECOND_BASE: (halt_inst(),)
         }
     )
-    state: MisaState = directed.seed(
-        image, in_syscall = True, syscall_privs = saved,
-        csrs = {"privs": 0x0000, "retsc": SECOND_BASE}
-    )
+    state: MisaState = directed.seed(image, cntxt = context, csrs = {"retsc": SECOND_BASE})
 
     states: list = directed.resume(state, image, steps = 5)
-    assert states[3].masked_csr("privs") == USER_MODE, "the write inside the context took effect"
+    assert states[3].ring == 1, "the write inside the context took effect"
     expect_fault(states, FaultKind.PRIV_ACCESS, AccessKind.EXECUTE, at = addr_of(3))
 
     returned: MisaState = states[-1]
     assert returned.pc == SECOND_BASE, "the fault handler returned from the system call"
-    assert returned.masked_csr("privs") == saved, (
-        f"the return restores PRIVS entirely from the saved slot, which holds {saved:#06x}, "
-        f"rather than leaving what the WSR inside the context wrote"
+    assert returned.ring == saved, (
+        f"the return restores the ring bit from CNTXT.RingSc, which holds {saved}, rather than "
+        f"leaving what the WSR inside the context wrote"
     )
-    assert not returned.in_syscall
+    assert not returned.in_sc
 
 
 ONLY_DYNAMICHW: int = Extn.DYNAMICHW
@@ -1803,7 +1809,7 @@ READ_BACK_WORDS: tuple = csr_write_words(CsrReg.EXTNS, DEFAULT_EXTNS) + (
 def test_dhw_04_disabling_an_extension_preserves_its_registers_and_contexts(
         directed: Directed) -> None:
     image: bytes = directed_image(preserving_words(READ_BACK_WORDS))
-    state: MisaState = directed.seed(image, in_syscall = True, in_interrupt = True)
+    state: MisaState = directed.seed(image, cntxt = CntxtField.IN_SC | CntxtField.IN_IR)
 
     states: list = directed.resume(state, image)
     final: MisaState = expect_no_fault(states)
@@ -1813,8 +1819,8 @@ def test_dhw_04_disabling_an_extension_preserves_its_registers_and_contexts(
     assert (final.gp_regs[GpReg.RD] << 8) | final.gp_regs[GpReg.RE] == PRESERVED_RETIR
     assert (final.gp_regs[GpReg.RF] << 8) | final.gp_regs[GpReg.RU] == SIZED_REGION, \
         "the registers an extension defines keep their contents while it is disabled"
-    assert final.in_syscall and final.in_interrupt, \
-        "and so does whether the processor is in a system call or an interrupt context"
+    assert final.in_sc and final.in_ir, \
+        "and so do the CNTXT context bits, which take effect again once the extension is back"
     assert final.gp_regs[GpReg.RA] == 0x11, "the instruction run while disabled still ran"
 
 
@@ -1837,7 +1843,7 @@ def test_rst_01_reset_clears_every_register_except_extns(directed: Directed) -> 
     assert len(states) == 1, "a run of no steps is the reset state and nothing else"
     assert start.gp_regs == (0x00,) * 16, "every general purpose register resets to zero"
     assert start.masked_csr("extns") == DEFAULT_EXTNS, "EXTNS carries the supported extensions"
-    for name in ("saddr", "raddr", "flags", "cause", "fault", "retsc", "retir", "privs"):
+    for name in ("saddr", "raddr", "flags", "cause", "fault", "retsc", "retir", "rscir", "cntxt"):
         assert start.masked_csr(name) == 0x0000, f"{name.upper()} resets to zero"
     assert not start.halted
 
@@ -1845,10 +1851,11 @@ def test_rst_01_reset_clears_every_register_except_extns(directed: Directed) -> 
 def test_rst_02_reset_is_not_in_a_syscall_or_interrupt_context(directed: Directed) -> None:
     start: MisaState = directed.run(directed_image((halt_inst(),)), steps = 0)[0]
 
-    assert not start.in_syscall, "the processor must not be initialised to a syscall context"
-    assert not start.in_interrupt, "nor to an interrupt context"
-    assert (start.int_rscratch, start.int_flags, start.syscall_privs, start.int_privs) == \
-        (0x0000, 0x0000, 0x0000, 0x0000), "and the slots those contexts restore from are zero"
+    assert not start.in_sc, "the processor must not be initialised to a syscall context"
+    assert not start.in_ir, "nor to an interrupt context"
+    assert start.csrs["cntxt"] == 0x0000 and start.csrs["rscir"] == 0x0000, \
+        "and the state those contexts restore from is zero"
+    assert not start.en_ir and not start.pend_ir, "interrupts are disabled and none is pending"
 
 
 @mark.parametrize("extns", [DEFAULT_EXTNS, NO_PRIVILEGE], ids = hex)
@@ -1879,3 +1886,254 @@ def test_rst_05_the_program_counter_is_read_from_the_reset_vector_last(
         f"else, but the run began by reading {[hex(addr) for addr in reads[:3]]}"
     )
     assert states[-1].halted
+
+
+CONTEXT_EXTENSIONS: int = Extn.SYSCALL | Extn.INTERRUPT | Extn.PRIVILEGE
+RETI_WORD: int = jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RETIR)
+RETS_WORD: int = jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RETSC)
+ALL_EXTNS: range = range(1 << len(Extn))
+
+
+@mark.parametrize("extns", (DEFAULT_EXTNS, NO_DYNAMICHW, Extn.DYNAMICHW), ids = hex)
+def test_cx_01_reset_clears_cntxt_and_rscir_and_disables_interrupts(directed: Directed,
+                                                                    extns: int) -> None:
+    start: MisaState = directed.run(directed_image((halt_inst(),)), steps = 0, extns = extns)[0]
+
+    assert start.csrs["cntxt"] == 0x0000 and start.csrs["rscir"] == 0x0000
+    assert not start.en_ir and not start.pend_ir, "interrupts are disabled and none is pending"
+
+
+CNTXT_WRITES: tuple = ((0x0000, 0xFFFF), (0xFF06, 0x0000), (0x5A04, 0xA5FB))
+
+
+def representable_cntxt(value: int, extns: int) -> int:
+    if (extns & Extn.DYNAMICHW):
+        return value & CSR_WRITE_MASKS["cntxt"]
+    pending: int = CntxtField.PEND_IR if (extns & Extn.INTERRUPT) else 0
+    return value & (cntxt_write_mask(extns) | pending)
+
+
+@mark.parametrize("old, written", CNTXT_WRITES, ids = lambda value: f"{value:#06x}")
+@mark.parametrize("extns", ALL_EXTNS, ids = hex)
+def test_cx_03_a_cntxt_write_changes_only_the_fields_of_enabled_extensions(directed: Directed,
+                                                                          extns: int, old: int,
+                                                                          written: int) -> None:
+    old = representable_cntxt(old, extns)
+    image: bytes = directed_image((wsr_inst(CsrReg.CNTXT, GpReg.RA, GpReg.RB),))
+    state: MisaState = directed.seed(image, extns = extns, cntxt = old,
+                                     regs = {GpReg.RA: written >> 8, GpReg.RB: written & 0xFF})
+
+    states: list = directed.resume(state, image, steps = 1)
+    after: int = states[1].csrs["cntxt"]
+
+    if (not (extns & CONTEXT_EXTENSIONS)):
+        expect_fault(states, FaultKind.ILLEGAL)
+        assert after == old, "CNTXT does not decode without one of its extensions"
+        return
+    assert after == cntxt_merge(old, written, extns), (
+        f"writing {written:#06x} over {old:#06x} with EXTNS={extns:#x} left CNTXT at {after:#06x}; "
+        f"only the fields whose extensions are all enabled take the written value"
+    )
+    assert after & CntxtField.PEND_IR == old & CntxtField.PEND_IR, "PendIr ignores writes"
+    assert after & ~CSR_WRITE_MASKS["cntxt"] == 0x0000, "and the reserved bits read as zero"
+
+
+USER_CONTEXT_ACCESS: tuple = (
+    ("rsr", CsrReg.CNTXT, True), ("jmp", CsrReg.CNTXT, True), ("wsr", CsrReg.CNTXT, False),
+    ("rsr", CsrReg.RSCIR, False), ("jmp", CsrReg.RSCIR, False), ("wsr", CsrReg.RSCIR, False)
+)
+USER_CONTEXT_WORDS: dict = {
+    "rsr": lambda csr: rsr_inst(csr, GpReg.RA, GpReg.RB),
+    "wsr": lambda csr: wsr_inst(csr, GpReg.RA, GpReg.RB),
+    "jmp": lambda csr: jmp_csr_inst(CmpFlag.EQUAL, csr)
+}
+
+
+@mark.parametrize("named, csr, allowed", USER_CONTEXT_ACCESS,
+                  ids = lambda value: value if (isinstance(value, str)) else None)
+def test_cx_04_user_mode_reads_cntxt_and_nothing_else_of_the_context(directed: Directed,
+                                                                     named: str, csr: int,
+                                                                     allowed: bool) -> None:
+    words: tuple = USER_MODE_WORDS + (USER_CONTEXT_WORDS[named](csr), halt_inst())
+    attempted: int = addr_of(len(USER_MODE_WORDS))
+    states: list = directed.run(directed_image(words), steps = len(USER_MODE_WORDS) + 1)
+
+    if (not allowed):
+        expect_fault(states, FaultKind.PRIV_INSTRUCTION, at = attempted)
+        return
+    final: MisaState = expect_no_fault(states)
+    assert final.pc == attempted + 2 and final.ring == 1
+    if (named == "rsr"):
+        assert (final.gp_regs[GpReg.RA] << 8) | final.gp_regs[GpReg.RB] == USER_MODE, \
+            "User Mode reads the whole of CNTXT"
+
+
+@mark.parametrize("csr, required", ((CsrReg.CNTXT, CONTEXT_EXTENSIONS),
+                                    (CsrReg.RSCIR, Extn.INTERRUPT)),
+                  ids = ("cntxt", "rscir"))
+@mark.parametrize("extns", ALL_EXTNS, ids = hex)
+def test_cx_05_cntxt_and_rscir_decode_with_their_extensions(directed: Directed, extns: int,
+                                                            csr: int, required: int) -> None:
+    states: list = directed.run(directed_image((rsr_inst(csr, GpReg.RA, GpReg.RB),)), steps = 1,
+                                extns = extns)
+
+    if (extns & required):
+        assert states[1].pc == addr_of(1), \
+            f"{CsrReg(csr).name} decodes while any of the extensions it belongs to is enabled"
+        return
+    expect_fault(states, FaultKind.ILLEGAL)
+
+
+RING_ENTRIES: tuple = (
+    ("interrupt", True), ("interrupt", False), ("syscall", True), ("syscall", False)
+)
+
+
+@mark.parametrize("entered, privileged", RING_ENTRIES, ids = lambda value: str(value).lower())
+def test_cx_15_an_entry_saves_the_ring_bit_only_with_the_privilege_extension(
+        directed: Directed, entered: str, privileged: bool) -> None:
+    extns: int = DEFAULT_EXTNS if (privileged) else NO_PRIVILEGE
+    if (entered == "interrupt"):
+        image: bytes = directed_image((halt_inst(),))
+        state: MisaState = directed.seed(image, extns = extns, cntxt = (
+            CntxtField.RING | CntxtField.EN_IR | CntxtField.PEND_IR
+        ))
+        entry: MisaState = state_at(directed.resume(state, image), INTERRUPT_BASE)
+        saved: int = entry.ring_ir
+    else:
+        words: tuple = (USER_MODE_WORDS if (privileged) else ()) + (syscall_inst(),)
+        image = directed_image(words)
+        state = directed.seed(image, extns = extns,
+                              cntxt = 0x0000 if (privileged) else CntxtField.RING)
+        entry = state_at(directed.resume(state, image), SYSCALL_BASE)
+        saved = entry.ring_sc
+
+    if (privileged):
+        assert saved == 1 and entry.ring == 0, "the entry saves User Mode and enters Machine Mode"
+        return
+    assert saved == 0 and entry.ring == 1, (
+        "with the Privilege Extension disabled the entry neither saves nor clears the ring bit"
+    )
+
+
+CONTEXT_RETURNS: dict = {
+    "interrupt": (CntxtField.IN_IR, CntxtField.RING_IR, RETI_WORD, "retir"),
+    "syscall": (CntxtField.IN_SC, CntxtField.RING_SC, RETS_WORD, "retsc")
+}
+
+
+@mark.parametrize("privileged", (True, False), ids = ("privilege", "no-privilege"))
+@mark.parametrize("context", tuple(CONTEXT_RETURNS))
+def test_cx_15_a_write_to_the_saved_ring_bit_chooses_the_return_ring(directed: Directed,
+                                                                     context: str,
+                                                                     privileged: bool) -> None:
+    inside, saved, returning, link = CONTEXT_RETURNS[context]
+    image: bytes = directed_image(
+        csr_write_words(CsrReg.CNTXT, inside | saved) + (returning,),
+        blocks = {SECOND_BASE: (halt_inst(),)}
+    )
+    state: MisaState = directed.seed(image, extns = DEFAULT_EXTNS if (privileged) else NO_PRIVILEGE,
+                                     cntxt = inside, csrs = {link: SECOND_BASE})
+
+    states: list = directed.resume(state, image)
+    returned: MisaState = state_at(states, SECOND_BASE)
+
+    if (privileged):
+        assert returned.ring == 1, "the return goes to the ring the handler wrote into the slot"
+        expect_fault(states, FaultKind.PRIV_ACCESS, AccessKind.EXECUTE, at = SECOND_BASE)
+        return
+    assert states[3].csrs["cntxt"] & saved == 0, \
+        "the saved ring bit is not writable while the Privilege Extension is disabled"
+    assert returned.ring == 0 and states[-1].halted, "and the return does not restore it"
+
+
+CONTEXT_INSTRUCTIONS: dict = {
+    "syscall": (syscall_inst(), CntxtField.IN_IR,
+                FaultKind.IMPROPER_SYSCALL, context_status(False, True)),
+    "rets": (RETS_WORD, CntxtField.IN_IR | CntxtField.IN_SC,
+             FaultKind.IMPROPER_RETURN, return_status(CsrReg.RETSC, True, True))
+}
+
+
+@mark.parametrize("enabled", (False, True), ids = ("disabled", "re-enabled"))
+@mark.parametrize("named", tuple(CONTEXT_INSTRUCTIONS))
+def test_cx_17_in_ir_has_no_effect_while_the_interrupt_extension_is_disabled(
+        directed: Directed, named: str, enabled: bool) -> None:
+    word, cntxt, kind, status = CONTEXT_INSTRUCTIONS[named]
+    words: tuple = (csr_write_words(CsrReg.EXTNS, DEFAULT_EXTNS) if (enabled) else ()) + (word,)
+    image: bytes = directed_image(words, blocks = {SECOND_BASE: (halt_inst(),)})
+    state: MisaState = directed.seed(image, extns = NO_INTERRUPT, cntxt = cntxt,
+                                     csrs = {"retsc": SECOND_BASE})
+
+    states: list = directed.resume(state, image)
+
+    if (enabled):
+        expect_fault(states, kind, status, at = addr_of(len(words) - 1))
+        return
+    final: MisaState = expect_no_fault(states)
+    assert final.halted and final.in_ir, \
+        f"{named.upper()} behaves as outside an interrupt context, and leaves the raw bit alone"
+
+
+RAW_CONTEXT_FAULTS: tuple = (
+    ("syscall-in-ir-disabled", NO_INTERRUPT, CntxtField.IN_SC | CntxtField.IN_IR,
+     syscall_inst(), FaultKind.IMPROPER_SYSCALL, context_status(True, True)),
+    ("reti-in-sc-disabled", NO_SYSCALL, CntxtField.IN_SC,
+     RETI_WORD, FaultKind.IMPROPER_RETURN, return_status(CsrReg.RETIR, in_syscall = True)),
+    ("rets-in-ir-disabled", NO_INTERRUPT, CntxtField.IN_IR,
+     RETS_WORD, FaultKind.IMPROPER_RETURN, return_status(CsrReg.RETSC, in_interrupt = True))
+)
+
+
+@mark.parametrize("name, extns, cntxt, word, kind, status", RAW_CONTEXT_FAULTS, ids = label)
+def test_cx_18_a_context_fault_reports_the_raw_context_bits(directed: Directed, name: str,
+                                                            extns: int, cntxt: int, word: int,
+                                                            kind: int, status: int) -> None:
+    image: bytes = directed_image((word,))
+    state: MisaState = directed.seed(image, extns = extns, cntxt = cntxt)
+
+    states: list = directed.resume(state, image, steps = 1)
+    expect_fault(states, kind, status)
+
+
+LAUNCH_RSCIR: int = 0x1234
+LAUNCH_FLAGS: int = flags_word(z = 1, c = 0, n = 1, v = 0)
+
+
+def test_cx_19_software_can_enter_an_interrupt_context_and_return_from_it(
+        directed: Directed) -> None:
+    words: tuple = (
+        csr_write_words(CsrReg.RETIR, SECOND_BASE)
+        + csr_write_words(CsrReg.RSCIR, LAUNCH_RSCIR)
+        + csr_write_words(CsrReg.CNTXT, CntxtField.IN_IR | (LAUNCH_FLAGS << 8))
+        + (RETI_WORD,)
+    )
+    states: list = directed.run(directed_image(words, blocks = {SECOND_BASE: (halt_inst(),)}))
+    launched: MisaState = state_at(states, SECOND_BASE)
+
+    assert launched.gp_regs[GpReg.RSCRATCH0] == LAUNCH_RSCIR >> 8
+    assert launched.gp_regs[GpReg.RSCRATCH1] == LAUNCH_RSCIR & 0xFF
+    assert launched.masked_csr("flags") == LAUNCH_FLAGS, (
+        "RETI with no interrupt behind it is legal once software sets CNTXT.InIr, and restores "
+        "whatever RETIR, RSCIR and CNTXT.FlagsIr hold"
+    )
+    assert not launched.in_ir and states[-1].halted
+
+
+def test_cx_28_setting_in_sc_makes_a_syscall_improper(directed: Directed) -> None:
+    words: tuple = csr_write_words(CsrReg.CNTXT, CntxtField.IN_SC) + (syscall_inst(),)
+    states: list = directed.run(directed_image(words))
+
+    expect_fault(states, FaultKind.IMPROPER_SYSCALL, context_status(True, False),
+                 at = addr_of(len(words) - 1))
+
+
+def test_cx_28_clearing_in_sc_makes_a_return_improper(directed: Directed) -> None:
+    words: tuple = csr_write_words(CsrReg.CNTXT, 0x0000) + (RETS_WORD,)
+    image: bytes = directed_image(words, blocks = {SECOND_BASE: (halt_inst(),)})
+    state: MisaState = directed.seed(image, cntxt = CntxtField.IN_SC,
+                                     csrs = {"retsc": SECOND_BASE})
+
+    states: list = directed.resume(state, image)
+    expect_fault(states, FaultKind.IMPROPER_RETURN, return_status(CsrReg.RETSC),
+                 at = addr_of(len(words) - 1))

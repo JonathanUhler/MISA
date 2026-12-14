@@ -11,21 +11,14 @@ namespace MisaSpec
 
 
 structure State where
-  regs         : Table DataWord 4
-  csrs         : Table SpecWord 4
-  mem          : Table DataWord 16
-  caps         : AddrWord -> Option MemCaps
-  mpu          : Table SpecWord 2
-  check        : CmpFlag -> Bool
-  pc           : AddrWord
-  inSyscall    : Bool
-  inInterrupt  : Bool
-  intPending   : Bool
-  intRscratch  : SpecWord
-  intFlags     : SpecWord
-  syscallPrivs : SpecWord
-  intPrivs     : SpecWord
-  halted       : Bool
+  regs   : Table DataWord 4
+  csrs   : Table SpecWord 4
+  mem    : Table DataWord 16
+  caps   : AddrWord -> Option MemCaps
+  mpu    : Table SpecWord 2
+  check  : CmpFlag -> Bool
+  pc     : AddrWord
+  halted : Bool
 
 
 def State.register (q : State) (r : GpReg) : DataWord :=
@@ -42,6 +35,10 @@ def State.mpuRegion (q : State) (i : BitVec 2) : SpecWord :=
 
 def State.memory (q : State) (a : AddrWord) : DataWord :=
   q.mem.get a
+
+
+def State.cntxt (q : State) : CsrCntxt :=
+  CsrCntxt.dec (q.special .cntxt)
 
 
 def State.setReg (q : State) (r : GpReg) (v : DataWord) : State :=
@@ -87,7 +84,18 @@ def State.writeSpecial (q : State) (c : CsrReg) (v : SpecWord) : State :=
   | .mpucf =>
     let idx := (MpuRegion.dec v).index
     (q.setCsr .mpucf v).setMpu idx v
+  | .cntxt =>
+    q.setCsr .cntxt (CsrCntxt.merge (q.special .cntxt) v (CsrExtns.dec (q.special .extns)))
   | _      => q.setCsr c v
+
+
+def State.writeCntxt (q : State) (f : CsrCntxt -> CsrCntxt) : State :=
+  q.writeSpecial .cntxt (f q.cntxt).enc
+
+
+def State.setPendIr (q : State) (b : Bool) : State :=
+  q.setCsr .cntxt
+    ((q.special .cntxt &&& ~~~0x0004#16) ||| (if b then 0x0004#16 else 0x0000#16))
 
 
 def linkAddr (pc : AddrWord) : Option AddrWord :=
@@ -95,8 +103,16 @@ def linkAddr (pc : AddrWord) : Option AddrWord :=
   if next < pc then none else some next
 
 
+def State.inSyscall (q : State) : Bool :=
+  (CsrExtns.dec (q.special .extns)).syscall && q.cntxt.inSc
+
+
+def State.inInterrupt (q : State) : Bool :=
+  (CsrExtns.dec (q.special .extns)).interrupt && q.cntxt.inIr
+
+
 def State.userMode (q : State) : Bool :=
-  (CsrExtns.dec (q.special .extns)).privilege && (q.special .privs).getLsbD 0
+  (CsrExtns.dec (q.special .extns)).privilege && q.cntxt.ring
 
 
 def State.mpuCaps (q : State) (a : AddrWord) : MemCaps :=
@@ -131,19 +147,14 @@ def State.readVector (q : State) (lo : AddrWord) : Except CsrCause AddrWord :=
     | none       => .ok (q.memory (lo + 1) ++ q.memory lo)
 
 
-def State.privsUpdate (q : State) (v : SpecWord) : SpecWord :=
-  if (CsrExtns.dec (q.special .extns)).privilege then v else q.special .privs
-
-
 def State.faultAt (q : State) (cause : CsrCause) (loc : AddrWord) : State :=
-  let cleared : SpecWord := q.privsUpdate 0x0000
   match q.readVector 0xFFFC with
   | .ok target =>
-    let q := ((q.writeSpecial .cause cause.enc).writeSpecial .privs cleared).writeSpecial .fault loc
-    { q with pc := target }
+    let q := (q.writeSpecial .cause cause.enc).writeCntxt (fun c => { c with ring := false })
+    { q.writeSpecial .fault loc with pc := target }
   | .error c   =>
-    let q := ((q.writeSpecial .cause c.enc).writeSpecial .privs cleared).writeSpecial .fault 0xFFFC
-    { q with halted := true }
+    let q := (q.writeSpecial .cause c.enc).writeCntxt (fun c => { c with ring := false })
+    { q.writeSpecial .fault 0xFFFC with halted := true }
 
 
 def State.fault (q : State) (cause : CsrCause) : State :=
@@ -154,22 +165,15 @@ def State.init (bytes : ByteArray) (extns : SpecWord) (map : MemMap) : State :=
   let mem : Table DataWord 16 := Table.ofFn (fun a =>
     let i := a.toNat
     if i < bytes.size then BitVec.ofNat 8 (bytes.get! i).toNat else 0)
-  { regs         := regsOfFn (fun _ => 0x00#8),
-    csrs         := csrsOfFn (fun c =>
+  { regs   := regsOfFn (fun _ => 0x00#8),
+    csrs   := csrsOfFn (fun c =>
       if c.enc == CsrReg.extns.enc then extns &&& CsrReg.extns.writeMask else 0x0000#16),
-    mem          := mem,
-    caps         := MemMap.toCaps map,
-    mpu          := Table.ofFn (fun _ => 0x0000#16),
-    check        := CsrFlags.eval (CsrFlags.dec 0x0000#16),
-    pc           := 0x0000#16,
-    inSyscall    := false,
-    inInterrupt  := false,
-    intPending   := false,
-    intRscratch  := 0x0000#16,
-    intFlags     := 0x0000#16,
-    syscallPrivs := 0x0000#16,
-    intPrivs     := 0x0000#16,
-    halted       := false }
+    mem    := mem,
+    caps   := MemMap.toCaps map,
+    mpu    := Table.ofFn (fun _ => 0x0000#16),
+    check  := CsrFlags.eval (CsrFlags.dec 0x0000#16),
+    pc     := 0x0000#16,
+    halted := false }
 
 
 def State.start (q : State) : State :=
@@ -191,22 +195,27 @@ def State.next (q : State) : State :=
 
 
 def State.canInterrupt (q : State) : Bool :=
-  (CsrExtns.dec (q.special .extns)).interrupt && !q.inInterrupt
+  (CsrExtns.dec (q.special .extns)).interrupt && q.cntxt.enIr && !q.cntxt.inIr
+
+
+def State.assertPin (q : State) : State :=
+  if q.halted || !(CsrExtns.dec (q.special .extns)).interrupt then q else q.setPendIr true
+
+
+def State.applyPin (asserted : Bool) (q : State) : State :=
+  if asserted then q.assertPin else q
 
 
 def State.interrupt (q : State) : State :=
-  let saved : SpecWord := q.special .privs
-  let cleared : SpecWord := q.privsUpdate 0x0000
   match q.readVector 0xFFF8 with
   | .ok target =>
-    { ((q.writeSpecial .retir q.pc).writeSpecial .privs cleared) with
-      intRscratch := q.register .rscratch0 ++ q.register .rscratch1,
-      intFlags    := q.special .flags,
-      intPrivs    := saved,
-      inInterrupt := true,
-      intPending  := false,
-      pc          := target }
-  | .error c   => { q with intPending := false }.faultAt c 0xFFF8
+    let flagsIr : BitVec 4 := (q.special .flags).extractLsb' 0 4
+    let q' := q.writeCntxt (fun c =>
+      { c with ringIr := c.ring, ring := false, flagsIr := flagsIr, inIr := true })
+    let q' := ((q'.setPendIr false).writeSpecial .rscir
+      (q.register .rscratch0 ++ q.register .rscratch1)).writeSpecial .retir q.pc
+    { q' with pc := target }
+  | .error c   => (q.setPendIr false).faultAt c 0xFFF8
 
 
 end MisaSpec

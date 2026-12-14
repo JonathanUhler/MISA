@@ -42,14 +42,15 @@ PC value. A PC overflow raised by a program counter of `0xFFFF` records `0xFFFF`
 which an instruction word could not be fetched. A vector table address which cannot be read records
 the lower address of the vector.
 
-A fault MUST leave the processor state unchanged apart from `CAUSE`, `FAULT`, `PRIVS.R`, and the
-program counter. This applies both to a fault detected before or during the execution of an
-instruction, and to a fault detected while the processor is entering a handler, in which case the
-entry MUST be discarded along with the rest of the event that raised the fault. An interrupt whose
-handler address cannot be read therefore leaves `RETIR`, the automatically saved `RSCRATCH0`,
-`RSCRATCH1`, and `FLAGS`, and the interrupt context as they were. The exception is a PC overflow
-raised by a sequential increment, which is detected only after the instruction has completed. In
-that case, the effects of the instruction MUST be retained.
+A fault MUST leave the processor state unchanged apart from `CAUSE`, `FAULT`, `CNTXT.Ring`, and the
+program counter (and `CNTXT.PendIr`, for a fault raised while taking an interrupt). This applies
+both to a fault detected before or during the execution of an instruction, and to a fault detected
+while the processor is entering a handler, in which case the entry MUST be discarded along with the
+rest of the event that raised the fault. An interrupt whose handler address cannot be read therefore
+leaves `RETIR`, `RSCIR`, and the interrupt-related fields of `CNTXT` as they were, except that
+`CNTXT.PendIr` is cleared. The exception is a PC overflow raised by a sequential increment, which is
+detected only after the instruction has completed. In that case, the effects of the instruction MUST
+be retained.
 
 A fault MUST NOT change whether the processor is in a system call context or an interrupt context.
 The fault handler executes in whichever context the processor was in when the fault was detected.

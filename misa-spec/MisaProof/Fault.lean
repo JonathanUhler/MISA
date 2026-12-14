@@ -65,7 +65,7 @@ theorem faultAt_frame (q : State) (c : CsrCause) (loc : AddrWord) :
   repeat (any_goals apply And.intro)
   all_goals intros
   all_goals (simp only [State.faultAt]; split)
-  all_goals simp [State.writeSpecial, State.register, State.memory, State.special, State.setCsr, CsrReg.enc]
+  all_goals simp [State.writeCntxt, State.writeSpecial, State.register, State.memory, State.special, State.setCsr, CsrReg.enc]
 
 
 theorem fault_frame (q : State) (c : CsrCause) :
@@ -81,14 +81,48 @@ theorem fault_frame (q : State) (c : CsrCause) :
   faultAt_frame q c q.pc
 
 
+-- A fault leaves RSCIR and MPUCF unchanged as well
+theorem faultAt_frame_csrs (q : State) (c : CsrCause) (loc : AddrWord) :
+    (q.faultAt c loc).special CsrReg.rscir = q.special CsrReg.rscir
+      /\ (q.faultAt c loc).special CsrReg.mpucf = q.special CsrReg.mpucf := by
+  refine And.intro ?_ ?_
+  all_goals (simp only [State.faultAt]; split)
+  all_goals simp [State.writeCntxt, State.writeSpecial, State.special, State.setCsr, CsrReg.enc]
+
+
+-- A fault changes CNTXT only by clearing the ring bit, which it does only while the Privilege
+-- Extension is enabled. In particular it leaves the context bits, the saved interrupt and system
+-- call state, EnIr, and PendIr alone.
+theorem faultAt_cntxt (q : State) (c : CsrCause) (loc : AddrWord) :
+    (q.faultAt c loc).cntxt
+      = CsrCntxt.applyWrite q.cntxt { q.cntxt with ring := false }
+          (CsrExtns.dec (q.special CsrReg.extns)) := by
+  have hx : forall (v : SpecWord) (l : AddrWord),
+      (((q.writeSpecial CsrReg.cause v).writeCntxt (fun c => { c with ring := false })).writeSpecial
+        CsrReg.fault l).cntxt
+        = CsrCntxt.applyWrite q.cntxt { q.cntxt with ring := false }
+            (CsrExtns.dec (q.special CsrReg.extns)) := by
+    intro v l
+    have hc := State.writeSpecial_other q CsrReg.cause CsrReg.cntxt v (by decide)
+    have he := State.writeSpecial_other q CsrReg.cause CsrReg.extns v (by decide)
+    have hw := State.writeCntxt_cntxt (q.writeSpecial CsrReg.cause v)
+      (fun c => { c with ring := false })
+    simp only [State.cntxt] at hw |-
+    rw [State.writeSpecial_other _ CsrReg.fault CsrReg.cntxt l (by decide), hw, hc, he]
+  simp only [State.faultAt]
+  split
+  next => exact hx _ _
+  next => exact hx _ _
+
+
 -- Taking a fault does not change whether the processor is in a system call or interrupt context,
 -- so a fault handler entered from an interrupt context leaves interrupts masked
 theorem faultAt_preserves_context (q : State) (c : CsrCause) (loc : AddrWord) :
     (q.faultAt c loc).inSyscall = q.inSyscall
       /\ (q.faultAt c loc).inInterrupt = q.inInterrupt := by
-  refine And.intro ?_ ?_
-  all_goals (simp only [State.faultAt]; split)
-  all_goals simp [State.writeSpecial, State.setCsr, CsrReg.enc]
+  have he := (faultAt_frame q c loc).2.2.2.2.2.2.1
+  simp only [State.inSyscall, State.inInterrupt, he, faultAt_cntxt]
+  simp [CsrCntxt.applyWrite]
 
 
 theorem fault_preserves_context (q : State) (c : CsrCause) :
@@ -103,7 +137,7 @@ theorem faultAt_records_loc (q : State) (c : CsrCause) (loc : AddrWord)
     (hv : q.faultVectorReadable) : (q.faultAt c loc).special CsrReg.fault = loc := by
   have h : q.readVector 0xFFFC = Except.ok q.faultVector := hv
   simp only [State.faultAt, h]
-  simp [State.writeSpecial, State.special, State.setCsr, CsrReg.enc, CsrReg.writeMask] <;> bv_decide
+  simp [State.writeCntxt, State.writeSpecial, State.special, State.setCsr, CsrReg.enc, CsrReg.writeMask] <;> bv_decide
 
 
 theorem fault_records_pc (q : State) (c : CsrCause) (hv : q.faultVectorReadable) :
@@ -117,7 +151,7 @@ theorem faultAt_sets_cause (q : State) (c : CsrCause) (loc : AddrWord)
     (q.faultAt c loc).special CsrReg.cause = c.enc &&& CsrReg.cause.writeMask := by
   have h : q.readVector 0xFFFC = Except.ok q.faultVector := hv
   simp only [State.faultAt, h]
-  simp [State.writeSpecial, State.special, State.setCsr, CsrReg.enc]
+  simp [State.writeCntxt, State.writeSpecial, State.special, State.setCsr, CsrReg.enc]
 
 
 theorem fault_sets_cause (q : State) (c : CsrCause) (hv : q.faultVectorReadable) :
@@ -157,10 +191,10 @@ theorem faultAt_vector_unreadable_halts (q : State) (c : CsrCause) (loc : AddrWo
   next => simp only [State.faultAt, h]
   next =>
     simp only [State.faultAt, h]
-    simp [State.writeSpecial, State.special, State.setCsr, CsrReg.enc]
+    simp [State.writeCntxt, State.writeSpecial, State.special, State.setCsr, CsrReg.enc]
   next =>
     simp only [State.faultAt, h]
-    simp [State.writeSpecial, State.special, State.setCsr, CsrReg.enc, CsrReg.writeMask] <;> bv_decide
+    simp [State.writeCntxt, State.writeSpecial, State.special, State.setCsr, CsrReg.enc, CsrReg.writeMask] <;> bv_decide
 
 
 -- Every fault either enters the fault handler or halts the processor, so a fault never continues
@@ -223,34 +257,40 @@ theorem syscall_vector_unreadable_frame (q : State) (rs : GpReg) (c : CsrCause) 
 
 
 -- An interrupt whose handler address cannot be read faults instead of being taken. The interrupt
--- is consumed, so the fault handler runs rather than being preempted by the same interrupt again.
+-- is discarded, so the fault handler runs rather than being preempted by the same interrupt again.
 theorem interrupt_vector_unreadable_faults (q : State) (c : CsrCause)
     (h : q.readVector 0xFFF8 = Except.error c) :
-    q.interrupt = { q with intPending := false }.faultAt c 0xFFF8 := by
+    q.interrupt = (q.setPendIr false).faultAt c 0xFFF8 := by
   simp only [State.interrupt, h]
 
 
 -- That fault records the lower address of the interrupt vector, and leaves behind none of the
--- state the interrupt entry would have saved: the processor is not in an interrupt context, RETIR
--- and the three save slots are untouched, and the pending flag is clear
+-- state the interrupt entry would have saved: the processor is not in an interrupt context, and
+-- RETIR, RSCIR, and the saved FLAGS and ring are untouched. The pending interrupt is cleared.
 theorem interrupt_vector_unreadable_frame (q : State) (c : CsrCause)
     (hfv : q.faultVectorReadable) (h : q.readVector 0xFFF8 = Except.error c) :
     q.interrupt.special CsrReg.fault = 0xFFF8
       /\ q.interrupt.inInterrupt = q.inInterrupt
       /\ q.interrupt.special CsrReg.retir = q.special CsrReg.retir
-      /\ q.interrupt.intRscratch = q.intRscratch
-      /\ q.interrupt.intFlags = q.intFlags
-      /\ q.interrupt.intPrivs = q.intPrivs
-      /\ q.interrupt.intPending = false := by
+      /\ q.interrupt.special CsrReg.rscir = q.special CsrReg.rscir
+      /\ q.interrupt.cntxt.flagsIr = q.cntxt.flagsIr
+      /\ q.interrupt.cntxt.ringIr = q.cntxt.ringIr
+      /\ q.interrupt.cntxt.pendIr = false := by
   rw [interrupt_vector_unreadable_faults q c h]
+  have he := State.setPendIr_other q false CsrReg.extns (by decide)
+  have hp := State.setPendIr_cntxt q false
   refine And.intro (faultAt_records_loc _ c 0xFFF8 hfv) (And.intro ?_ (And.intro ?_
     (And.intro ?_ (And.intro ?_ (And.intro ?_ ?_)))))
-  next => exact (faultAt_preserves_context _ c 0xFFF8).2
-  next => exact (faultAt_frame _ c 0xFFF8).2.2.2.2.2.2.2.2
-  next => exact (State.faultAt_int_frame _ c 0xFFF8).2.1
-  next => exact (State.faultAt_int_frame _ c 0xFFF8).2.2.1
-  next => exact (State.faultAt_int_frame _ c 0xFFF8).2.2.2.1
-  next => exact (State.faultAt_int_frame _ c 0xFFF8).1
+  next =>
+    rw [(faultAt_preserves_context _ c 0xFFF8).2]
+    simp only [State.inInterrupt, he, hp]
+  next =>
+    rw [(faultAt_frame _ c 0xFFF8).2.2.2.2.2.2.2.2]
+    exact State.setPendIr_other q false CsrReg.retir (by decide)
+  next =>
+    rw [(faultAt_frame_csrs _ c 0xFFF8).1]
+    exact State.setPendIr_other q false CsrReg.rscir (by decide)
+  all_goals simp [faultAt_cntxt, CsrCntxt.applyWrite, hp]
 
 
 -- Reset with a reset vector it cannot read comes up in the fault handler, with the lower address
@@ -278,7 +318,7 @@ theorem syscall_preserves_fault_reg (q : State) (rs : GpReg)
     (executeSyscall q rs).special CsrReg.fault = q.special CsrReg.fault := by
   have h : q.readVector 0xFFFA = Except.ok q.syscallVector := hv
   simp only [executeSyscall, hs, hi, linkAddr_of_lt q.pc hpc, h, Bool.or_self]
-  simp [State.writeSpecial, State.special, State.setCsr, CsrReg.enc]
+  simp [State.writeCntxt, State.writeSpecial, State.special, State.setCsr, CsrReg.enc]
 
 
 -- Below the end of the address space the program counter advances by two without recording a cause
@@ -554,7 +594,7 @@ theorem ld_stack_order (q : State) (rd : GpReg) (imm : HalfWord) (s : AddrWord)
   refine And.intro ?_ ?_
   next =>
     rw [next_saddr, State.writeReg_special,
-        State.writeSpecial_self q CsrReg.saddr s (by decide)]
+        State.writeSpecial_self q CsrReg.saddr s (by decide) (by decide)]
     simp [CsrReg.writeMask] <;> bv_decide
   next =>
     rw [State.next_register]
@@ -573,7 +613,7 @@ theorem st_stack_order (q : State) (rd : GpReg) (imm : HalfWord) (s : AddrWord)
     rw [next_memory]
     simp [State.writeSpecial, State.writeMem]
   next =>
-    rw [next_saddr, State.writeSpecial_self _ CsrReg.saddr s (by decide)]
+    rw [next_saddr, State.writeSpecial_self _ CsrReg.saddr s (by decide) (by decide)]
     simp [CsrReg.writeMask] <;> bv_decide
 
 
@@ -731,11 +771,11 @@ theorem jmpCsr_preserves_flags (q : State) (csr : CsrReg) (cmp : CmpFlag)
       | rfl
       | exact (fault_frame q _).2.2.2.2.2.1
       | exact State.next_flags q
-      -- A context return ends in a record update, which hides the PRIVS write beneath it from the
+      -- A context return ends in a record update, which hides the CNTXT write beneath it from the
       -- lemmas keyed on that write, so reach the table underneath instead
       | (simp [State.writeSpecial]
          done)
-      | (simp only [State.special, State.writeSpecial, State.setCsr]
+      | (simp only [State.special, State.writeCntxt, State.writeSpecial, State.setCsr]
          simp [CsrReg.enc]
          done)
 

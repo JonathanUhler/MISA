@@ -294,31 +294,6 @@ Meaning:
 JMP ALWAYS RADDR
 ```
 
-### `RETI`
-**Architecture:** Interrupt Extension
-
-Usage: `RETI`
-
-Description: Return to the address in `RETIR`, exit the interrupt context, and restore saved
-processor state before the interrupt was taken.
-
-Meaning:
-```
-JMP ALWAYS RETIR
-```
-
-### `RETS`
-**Architecture:** System Call Extension
-
-Usage: `RETS`
-
-Description: Return to the address in `RETSC` and exit the system call context.
-
-Meaning:
-```
-JMP ALWAYS RETSC
-```
-
 ### `RRC2`
 **Architecture:** Core
 

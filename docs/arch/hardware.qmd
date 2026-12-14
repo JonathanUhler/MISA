@@ -13,7 +13,7 @@ implementations can match.
 For architectural choices described in the previous chapter, `misa-spec` makes the following
 decisions:
 
-- `SADDR` is 16 bits, `FLAGS` is 4 bits, `PRIVS` is 1 bit, and `EXTNS` is 4 bits.
+- `SADDR` is 16 bits, `FLAGS` is 4 bits, `EXTNS` is 4 bits, and all `CNTXT` fields are supported.
 - By default the entire 16-bit address space is mapped and permits every kind of access, so the
   `CAUSE` Types "Unmapped address" and "Invalid access" never occur. A memory map file may narrow
   this, which is how the simulator models an implementation that provides less than all of memory.
@@ -93,13 +93,14 @@ jobs are independent, the interrupt schedule and the step count apply to each jo
 
 The interrupt pin is external to the processor, so it is not part of the state that a memory file or
 a state file describes. Both modes of operation instead take an explicit interrupt schedule. The
-`-i` flag lists the state transitions at which the interrupt pin is asserted, numbered from zero
-within the current run.
+`-i` flag lists the states at which the interrupt pin is asserted, numbered from zero within the
+current run, where state 0 is the state the run starts from.
 
-An assertion is applied before the listed transition is taken, which models a pin edge arriving
-during the previous transition. The masking rules of the ISA manual then apply normally, so an
-assertion which the processor cannot take is discarded rather than deferred. With no `-i` flag, the
-pin is never asserted, and no interrupt is taken for the duration of the run.
+An assertion at state $k$ models a pin edge arriving during the transition into state $k$ (or, for
+state 0, just before the run's first transition). It is applied to state $k$ before that state is
+reported or stepped, so the reported state $k$ already includes it. The transition out of state $k$
+takes the interrupt if interrupts are not masked, following the ISA manual. With no `-i` flag, the
+interrupt pin is never asserted.
 
 ### Memory Map File
 
@@ -148,31 +149,6 @@ below to clarify the meaning of fields in-line.
 # Whether the processor is halted
 halted      : true|false
 
-# Whether the processor is in a canonical system call context
-inSyscall   : true|false
-
-# The state of the PRIVS register saved upon entering the current system call
-# context
-syscallPrivs: 0x0000-0xFFFF
-
-# Whether the processor is in a canonical interrupt context
-inInterrupt : true|false
-
-# Whether an interrupt is pending for the next clock cycle
-intPending  : true|false
-
-# The state of the RSCRATCH registers saved upon entering the current
-# interrupt context
-intRscratch : 0x0000-0xFFFF
-
-# The state of the FLAGS register saved upon entering the current interrupt
-# context
-intFlags    : 0x0000-0xFFFF
-
-# The state of the PRIVS register saved upon entering the current interrupt
-# context
-intPrivs    : 0x0000-0xFFFF
-
 # The program counter
 pc          : 0x0000-0xFFFF
 
@@ -186,8 +162,9 @@ special:
   fault : 0x0000-0xFFFF
   retsc : 0x0000-0xFFFF
   retir : 0x0000-0xFFFF
-  privs : 0x0000-0xFFFF
+  rscir : 0x0000-0xFFFF
   mpucf : 0x0000-0xFFFF
+  cntxt : 0x0000-0xFFFF
 
 # The general purpose register file
 registers:
@@ -225,9 +202,8 @@ memory: A...A==-/.../w==
 ```
 
 Be aware that a state file can be syntactically correct but *not* semantically correct. For
-instance, it is not possible for a conforming MISA processor to be in a system call context and an
-interrupt context on the same step. Running semantically incorrect state files with `misa-spec` is
-undefined behavior.
+instance, it is not possible for a conforming MISA processor to have a non-zero value in `R0`.
+Running semantically incorrect state files with `misa-spec` is undefined behavior.
 
 A state file is considered semantically correct if and only if there exists an initial memory file
 `memfile.bin`, a set of extensions `extns ...`, an interrupt schedule `ints ...`, a memory map file
@@ -325,10 +301,11 @@ always accessible through additional output ports.
 | `write_data` | 16 | In | Data to write to `write_csr_reg` on the current cycle, if `write_enable` is high.  |
 | `write_enable` | 1 | In | Whether to write `write_data` into `write_csr_reg` on the current cycle.  |
 | `mpu_query_addr` | 16 | In | The address to ask the memory protection unit about on the current cycle.  |
+| `pend_ir` | 1 | In | The value to read back as `CNTXT.PendIr`.  |
 | `read_data` | 16 | Out | The contents of `read_csr_reg` from the current cycle.  |
 | `flags_data` | 4 | Out | The contents of the `FLAGS` register on the current cycle.  |
 | `extns_data` | 4 | Out | The contents of the `EXTNS` register on the current cycle.  |
-| `privs_data` | 1 | Out | The contents of the `PRIVS` register on the current cycle.  |
+| `cntxt_data` | 16 | Out | The contents of the `CNTXT` register on the current cycle, with `pend_ir` as bit 2.  |
 | `cause_data` | 16 | Out | The contents of the `CAUSE` register on the current cycle.  |
 | `fault_data` | 16 | Out | The contents of the `FAULT` register on the current cycle.  |
 | `mpu_caps` | 3 | Out | The User Mode permissions the memory protection unit grants at `mpu_query_addr`.  |
@@ -337,6 +314,11 @@ always accessible through additional output ports.
 
 `MPUCF` is not a register of this file. It is a window onto the region registers of the `MpuUnit`,
 which this file instantiates, so a read or write of `MPUCF` is served by that unit.
+
+`CNTXT` is stored in `CsrRegFile` except for `PendIr`, which is set by the interrupt pin and so
+belongs to the core's interrupt sampler (see `MisaCore`). The `pend_ir` input is inserted as bit 2
+when `CNTXT` is read. A write to `CNTXT` changes only the fields whose extensions are all enabled
+under the current `EXTNS`, and never changes the `PendIr` bit.
 
 #### `DecoderUnit`
 
@@ -420,13 +402,10 @@ Memory bus interactions are described more in the next subsection.
 | `mem_request` | 1 | Out | Whether a memory transaction on `mem_addr` is being requested on the current cycle.  |
 | `cause_data` | 16 | Out | The current value of the `CAUSE` special register.  |
 | `fault_data` | 16 | Out | The current value of the `FAULT` special register.  |
+| `cntxt_data` | 16 | Out | The current value of the `CNTXT` special register, including the live `PendIr`.  |
 | `pc_data` | 16 | Out | The current program counter.  |
 | `boundary_data` | 1 | Out | Whether the core is at an instruction boundary on the current cycle, described below.  |
 | `state_data` | 5 | Out | The encoding of the state that the core's finite state machine is currently in.  |
-| `in_syscall_data` | 1 | Out | Whether the core is in a canonical system call context.  |
-| `in_interrupt_data` | 1 | Out | Whether the core is in a canonical interrupt context.  |
-| `int_pending_data` | 1 | Out | Whether an interrupt request has been latched but not yet taken.  |
-| `user_mode_data` | 1 | Out | Whether the core is executing in User Mode.  |
 
 : {tbl-colwidths="[25, 8, 12, 55]"}
 
@@ -441,6 +420,12 @@ identifies the state the reset sequence produced, and pulse $k$ reports the stat
 instructions. The reset sequence itself produces no pulse, and neither does a fault, system call or
 interrupt entry, because none executes a new instruction. A halted core produces no further pulses,
 so the last state of a run is the one held while `state_data` reports `HALTED`.
+
+The core holds the value of `CNTXT.PendIr`, rather than `CsrRegFile`. `PendIr` is also copied into
+a second flip-flop on every `boundary_data` cycle, so that a change in the middle of an instruction
+which reads `CNTXT` is not reflected until the next instruction. For example, an interrupt that is
+triggered in the `DECODE` stage of a `RSR CNTXT` instruction does not reflect as `PendIr = 1` in the
+output of the instruction, assuming `PendIr = 0` at the instruction's starting boundary.
 
 #### `QspiController`
 
@@ -612,9 +597,9 @@ from IPython.display import SVG
 SVG(wavedrom.render(str({
     "reg": [
         {"name": "core state", "bits": 5},
-        {"name": "in syscall", "bits": 1},
-        {"name": "in interrupt", "bits": 1},
-        {"name": "int pending", "bits": 1}
+        {"name": "CNTXT.InSc", "bits": 1},
+        {"name": "CNTXT.InIr", "bits": 1},
+        {"name": "CNTXT.PendIr", "bits": 1}
     ],
     "config": {"bits": 8}
 })).tostring())
@@ -650,7 +635,7 @@ SVG(wavedrom.render(str({
 })).tostring())
 ```
 
-**`MEMORY_STATUS`**: Information about the memory controller and User Mode.
+**`MEMORY_STATUS`**: Information about the memory controller, and the raw `CNTXT.Ring` bit.
 
 ```{python}
 #| echo: false
@@ -661,7 +646,7 @@ SVG(wavedrom.render(str({
         {"name": "qspi state", "bits": 4},
         {"name": "device select", "bits": 2},
         {"name": "bus claim", "bits": 1},
-        {"name": "user mode", "bits": 1}
+        {"name": "CNTXT.Ring", "bits": 1}
     ],
     "config": {"bits": 8}
 })).tostring())
@@ -794,15 +779,31 @@ checked in the order specified by the ISA chapter:
 
 A fault, system call, interrupt, and reset all reach their handler through one sequence of states,
 collectively termed a "trap". The appropriate handler address is read before any logic related to
-the handler entry (e.g. saving state for an interrupt), so a failed vector read does not have any
-side effects. The trap sequence is:
+the handler entry (e.g. saving state for an interrupt), so a failed vector read has no side effects
+other than discarding a pending interrupt, whose `CNTXT.PendIr` is cleared when `FETCH_LO` takes
+it. A fault's ring clear in `VECTOR_LO` is part of the fault rather than of an entry. The trap
+sequence is:
 
 | State | Purpose |
 |-------------------|------------------------------------------------------------------------------|
 | `TRAP_CAUSE` | Record `CAUSE`. A fault and a system call start here, and an interrupt or reset do not (because they cannot/do not affect `CAUSE`). |
-| `VECTOR_LO` | Read the low byte of the handler address. An interrupt and reset start here. |
-| `VECTOR_HI` | Read the high byte of the handler address into a buffer. |
+| `VECTOR_LO` | Read the low byte of the handler address. An interrupt and reset start here. A fault clears `CNTXT.Ring` here (under the Privilege Extension), whether or not the read succeeds. |
+| `VECTOR_HI` | Read the high byte of the handler address into a buffer. On the cycle a successful interrupt vector read completes, record `RSCRATCH0` and `RSCRATCH1` in `RSCIR`. |
 | `TRAP_LINK` | Record `FAULT`, `RETSC`, or `RETIR` based on the kind of trap. |
-| `TRAP_ENTER` | Clear `PRIVS.R`, save the displaced ring bit and the shadow registers (for interrupts), enter the context (for system calls and interrupts), and set the program counter from the buffer. |
+| `TRAP_ENTER` | Enter the context and set the program counter from the buffer. A system call saves `CNTXT.Ring` in `CNTXT.RingSc`, clears it, and sets `CNTXT.InSc`. An interrupt saves `CNTXT.Ring` in `CNTXT.RingIr` and `FLAGS` in `CNTXT.FlagsIr`, clears the ring bit, and sets `CNTXT.InIr`. A fault or reset writes no special register here. |
 | `TRAP_HALT_CAUSE` | Record `CAUSE` for a fault handler address which could not be read. |
 | `TRAP_HALT_FAULT` | Record `FAULT` as `0xFFFC` and halt. |
+
+Each state writes at most one special register, so the core needs only the one write port. Every
+`CNTXT` write goes through the register file's mask, so a ring bit save or clear has no effect while
+the Privilege Extension is disabled.
+
+The returns from a context use the same port. `JMP ALWAYS RETSC` restores `CNTXT.Ring` from
+`CNTXT.RingSc`, clears `CNTXT.InSc`, and branches in `EXECUTE_JMP_CSR`. `JMP ALWAYS RETIR` takes
+three states, which share the one read port and the one write port between them:
+
+| State | Purpose |
+|-------------------|------------------------------------------------------------------------------|
+| `EXECUTE_JMP_CSR` | Read `RETIR` into the program counter. |
+| `EXECUTE_RETIR_HI` | Read `RSCIR`, write its high byte to `RSCRATCH0`, and restore `FLAGS` from `CNTXT.FlagsIr`. |
+| `EXECUTE_RETIR_LO` | Read `RSCIR`, write its low byte to `RSCRATCH1`, restore `CNTXT.Ring` from `CNTXT.RingIr`, and clear `CNTXT.InIr`. |

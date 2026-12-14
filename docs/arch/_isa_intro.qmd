@@ -28,13 +28,3 @@ conforming implementation implements a part of the architecture:
   considered conforming. This specification makes no recommendation on the inclusion of the feature.
   
 This normative terminology will appear in ALL CAPS throughout this chapter.
-
-## Other Terminology
-
-The following terminology and notation is used throughout this chapter:
-
-| Term | Meaning |
-|------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `0b` | A binary literal.  |
-| `0x` | A hexadecimal literal.  |
-| "Reserved" | Fields, encodings, and other values marked "reserved" do not yet have a meaning in this specification. Reserved values MUST always be zero (in the case of fields) and MUST NOT be emitted by an assembler (in the case of encodings). |

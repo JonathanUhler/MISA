@@ -47,7 +47,7 @@ The following pytest markers are also available:
 | `test_pairs.py` | Executes two-instruction sequences from a known state. |
 | `test_random.py` | Fills memory with random bytes and a valid vector table. |
 | `test_weighted.py` | Generates structured random programs from a set of profiles, each with a valid prologue, body, and epilogue. |
-| `test_interrupts.py` | Tests the interrupt pin edge detection and interrupt handler. |
+| `test_interrupts.py` | Tests the interrupt pin edge detection, the `CNTXT.PendIr` latching, interrupt masking, and the interrupt entry and return. |
 
 ### `test_units` Reference Model
 
@@ -70,8 +70,8 @@ one- and two-instruction sweep test campaigns:
 | `S4` | Register pairs and a stack at the top of memory. |
 | `S5` | User Mode with an MPU which grants everything. |
 | `S6` | User Mode with an MPU which grants instruction fetch and nothing else. |
-| `S7` | Inside a system call context. |
-| `S8` | Inside an interrupt context. |
+| `S7` | Inside a system call context, entered by a `SYSCALL`. |
+| `S8` | Inside an interrupt context, entered by a pin-driven interrupt after the prologue sets `CNTXT.EnIr`. |
 
 ### `test_programs` Bringup Programs
 
@@ -93,7 +93,7 @@ The following programs are run:
 | `memtest` | Writes and reads back `0xAA` and `0x55` at every byte below the `text` section.  |
 | `synctest` | System calls. |
 | `mputest` | MPU configuration and fault conditions checks.  |
-| `inttest` | The canonical interrupt handler in the ISA manual.  |
+| `inttest` | The canonical interrupt handler in the ISA manual, which the program enables once its stack and counter are set up.  |
 
 ### `test_weighted` Profiles
 
@@ -108,6 +108,7 @@ The configuration values are:
 - Whether a function body uses the stack, and how many nested calls are performed
 - Whether a function makes a system call
 - Whether a function writes `EXTNS`
+- How many interrupt pin edges are driven into the program
 
 The profiles are:
 
@@ -122,3 +123,4 @@ The profiles are:
 | `syscalls` | System calls returning through `RETSC`. |
 | `narrow` | Only Dynamic Hardware enabled at reset. |
 | `dynamic` | Disabled extensions at runtime. |
+| `interrupts` | Six interrupt triggers during a program which masks and unmasks `CNTXT.EnIr`, under a handler which saves its context on the stack, unmasks so that interrupts nest, and rewrites `RETIR`, `RSCIR` and `CNTXT` before it returns. |

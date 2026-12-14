@@ -3,6 +3,7 @@ from amaranth.lib.cdc import FFSynchronizer
 from amaranth.lib.enum import IntEnum
 from amaranth.lib.wiring import Component, In, Out
 
+from .grammar import CntxtField
 from .init import CoreInit
 from .misa_core import MisaCore
 from .qspi_controller import TCEM_PERIODS, ChipSelect, QspiController
@@ -122,9 +123,9 @@ class TtUmMisa(Component):
         views: dict = {
             DiagView.CORE_STATUS: Cat(
                 self.misa_core.state_data,
-                self.misa_core.in_syscall_data,
-                self.misa_core.in_interrupt_data,
-                self.misa_core.int_pending_data
+                self.misa_core.cntxt_data[CntxtField.IN_SC.bit_index()],
+                self.misa_core.cntxt_data[CntxtField.IN_IR.bit_index()],
+                self.misa_core.cntxt_data[CntxtField.PEND_IR.bit_index()]
             ),
             DiagView.CAUSE_LO: self.misa_core.cause_data[0:8],
             DiagView.CAUSE_HI: self.misa_core.cause_data[8:16],
@@ -132,7 +133,7 @@ class TtUmMisa(Component):
                 self.qspi_controller.state_data,
                 self.qspi_controller.device_select,
                 self.qspi_controller.bus_claim,
-                self.misa_core.user_mode_data
+                self.misa_core.cntxt_data[CntxtField.RING.bit_index()]
             ),
             DiagView.PC_LO: self.misa_core.pc_data[0:8],
             DiagView.PC_HI: self.misa_core.pc_data[8:16],

@@ -46,7 +46,7 @@ Reset_Handler:
 
         SET RZ 0x01
         SET2 RAB USER_MODE
-        WSR PRIVS RAB
+        WSR CNTXT RAB
 Mputest_Stage_1_User:
         SET RT MPUTEST_FAILED_HALT
         HALT RT
@@ -57,7 +57,7 @@ Mputest_Stage_2:
         SET RB MPU_TEXT_X
         WSR MPUCF RAB
         SET2 RAB USER_MODE
-        WSR PRIVS RAB
+        WSR CNTXT RAB
 Mputest_Stage_2_User:
         SET RC MPU_PATTERN
         SET2 RAB Mpu_Cell
@@ -71,7 +71,7 @@ Mputest_Stage_3:
         SET RB MPU_DATA_RW
         WSR MPUCF RAB
         SET2 RAB USER_MODE
-        WSR PRIVS RAB
+        WSR CNTXT RAB
 Mputest_Stage_3_User:
         SET2 RAB Mpu_Cell
         LD RE RAB +0
@@ -90,7 +90,7 @@ Mputest_Stage_4:
         SET RB MPU_DATA_R
         WSR MPUCF RAB
         SET2 RAB USER_MODE
-        WSR PRIVS RAB
+        WSR CNTXT RAB
 Mputest_Stage_4_User:
         SET2 RAB Mpu_Cell
         LD RE RAB +0

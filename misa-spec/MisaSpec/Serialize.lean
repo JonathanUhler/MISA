@@ -115,15 +115,8 @@ def scalarWordLine (ref : Option State) (q : State) (name : String)
 
 
 def scalarLines (ref : Option State) (q : State) : String :=
-  scalarBoolLine ref q "halted"       (·.halted) ++
-  scalarBoolLine ref q "inSyscall"    (·.inSyscall) ++
-  scalarWordLine ref q "syscallPrivs" (·.syscallPrivs) ++
-  scalarBoolLine ref q "inInterrupt"  (·.inInterrupt) ++
-  scalarBoolLine ref q "intPending"   (·.intPending) ++
-  scalarWordLine ref q "intRscratch"  (·.intRscratch) ++
-  scalarWordLine ref q "intFlags"     (·.intFlags) ++
-  scalarWordLine ref q "intPrivs"     (·.intPrivs) ++
-  scalarWordLine ref q "pc"           (·.pc)
+  scalarBoolLine ref q "halted" (·.halted) ++
+  scalarWordLine ref q "pc"     (·.pc)
 
 
 def specialLines (ref : Option State) (q : State) : String :=
@@ -213,16 +206,6 @@ def lookup? (xs : List (String × String)) (k : String) : Option String :=
   (xs.find? (fun p => p.1 == k)).map (fun p => p.2)
 
 
-def scalarBool (xs : List (String × String)) (k : String) (d : Bool) : Bool :=
-  ((lookup? xs k).bind parseBool?).getD d
-
-
-def scalarWord (xs : List (String × String)) (k : String) (d : SpecWord) : SpecWord :=
-  match (lookup? xs k).bind parseNumeral? with
-  | some n => BitVec.ofNat 16 n
-  | none   => d
-
-
 def parseStateText (content : String) : Parsed :=
   (content.splitOn "\n").foldl (fun acc raw =>
     let line := trimmed raw
@@ -286,21 +269,14 @@ def State.deserialize (content : String) : Option State := do
       | some n => BitVec.ofNat 16 n
       | none   => 0x0000#16
   return {
-    regs         := regsOfFn regFn,
-    csrs         := csrsOfFn specFn,
-    mem          := Table.ofFn memFn,
-    caps         := MemMap.toCaps capRegions,
-    mpu          := Table.ofFn mpuFn,
-    check        := CsrFlags.eval (CsrFlags.dec (specFn .flags)),
-    pc           := BitVec.ofNat 16 pcN,
-    inSyscall    := scalarBool p.scalars "inSyscall"   false,
-    inInterrupt  := scalarBool p.scalars "inInterrupt" false,
-    intPending   := scalarBool p.scalars "intPending"  false,
-    intRscratch  := scalarWord p.scalars "intRscratch"  0,
-    intFlags     := scalarWord p.scalars "intFlags"     0,
-    syscallPrivs := scalarWord p.scalars "syscallPrivs" 0,
-    intPrivs     := scalarWord p.scalars "intPrivs"     0,
-    halted       := halted
+    regs   := regsOfFn regFn,
+    csrs   := csrsOfFn specFn,
+    mem    := Table.ofFn memFn,
+    caps   := MemMap.toCaps capRegions,
+    mpu    := Table.ofFn mpuFn,
+    check  := CsrFlags.eval (CsrFlags.dec (specFn .flags)),
+    pc     := BitVec.ofNat 16 pcN,
+    halted := halted
   }
 
 

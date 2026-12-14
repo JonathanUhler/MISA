@@ -35,8 +35,6 @@ help_text: str = (
     "\n"
     "• Program counter"
     "\n"
-    "• Shadow state (in a syscall, in an interrupt, saved interrupt registers)"
-    "\n"
     "• Halted"
     "\n\n"
     "misa-spec can be run from the canonical initial state, q₀, or from an arbitrary state. After "
@@ -59,6 +57,12 @@ help_text: str = (
     "record per state transition. Sweep mode always reports one record per job. In both cases the "
     "first record is complete and every later record lists only what changes from the previous "
     "record."
+    "\n\n"
+    "The -i option asserts the interrupt pin at the listed states, counted from zero within the "
+    "run. An assertion at state k models a pin edge during the transition into state k, so it is "
+    "already part of state k as reported. CNTXT.PendIr is set, and the interrupt is taken by the "
+    "transition out of state k if interrupts are not masked. An assertion has no effect on a "
+    "halted processor or while the Interrupt Extension is disabled."
 )
 
 
@@ -118,8 +122,7 @@ def main() -> None:
                            choices = {"dynamichw", "syscall", "privilege", "interrupt"},
                            help = "enable architecture extension <extension> in the simulator")
     q0_parser.add_argument("-i", "--interrupt", nargs = "*", metavar = "<step>", default = [],
-                           type = int,
-                           help = "assert the interrupt pin before each state transition <step>")
+                           type = int, help = "assert the interrupt pin at state <step>")
     q0_parser.add_argument("-n", "--steps", type = steps_type, metavar = "<n>", default = "-",
                            help = "run for maximum <n> state transitions (default: until halt)")
     q0_parser.add_argument("-o", "--output", metavar = "<file>",
@@ -133,8 +136,7 @@ def main() -> None:
 
     qi_parser: ArgumentParser = subparsers.add_parser("qi")
     qi_parser.add_argument("-i", "--interrupt", nargs = "*", metavar = "<step>", default = [],
-                           type = int,
-                           help = "assert the interrupt pin before each state transition <step>")
+                           type = int, help = "assert the interrupt pin at state <step>")
     qi_parser.add_argument("-n", "--steps", type = steps_type, metavar = "<n>", default = "-",
                            help = "run for maximum <n> state transitions (default: until halt)")
     qi_parser.add_argument("-o", "--output", metavar = "<file>",
@@ -150,8 +152,7 @@ def main() -> None:
                               choices = {"dynamichw", "syscall", "privilege", "interrupt"},
                               help = "enable architecture extension <extension> in the simulator")
     sweep_parser.add_argument("-i", "--interrupt", nargs = "*", metavar = "<step>", default = [],
-                              type = int,
-                              help = "assert the interrupt pin before each state transition <step>")
+                              type = int, help = "assert the interrupt pin at state <step>")
     sweep_parser.add_argument("-n", "--steps", type = steps_type, metavar = "<n>", default = "-",
                               help = "run each job for maximum <n> state transitions "
                                      "(default: until halt)")
