@@ -1,3 +1,6 @@
 [submodule "ttsky-verilog-misa"]
 	path = ttsky-verilog-misa
 	url = git@github.com:JonathanUhler/ttsky-verilog-misa.git
+[submodule "misa-os"]
+	path = misa-os
+	url = git@github.com:JonathanUhler/MISA-OS.git
