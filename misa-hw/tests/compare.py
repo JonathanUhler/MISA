@@ -115,21 +115,22 @@ def lockstep(target: Target, spec: SpecDriver, image: bytes, memmap: MemMap,
              init: CoreInit = None, state: MisaState = None, steps: int = None,
              extns: int = None, latency: MemoryLatency = None,
              ignore: tuple = (), interrupts: tuple = (),
-             pin: tuple = None) -> list:
+             pin: tuple = None, run_options: dict = None) -> list:
     check_reset_arguments(init, state, extns)
     driven: tuple = interrupt_arguments(interrupts, pin)
+    options: dict = run_options or {}
 
     if (state is not None):
         oracle_states: list = spec.qi(state, memmap, steps = steps, interrupts = interrupts,
                                       trace = True)
         result: RunResult = target.run(
-            image, state.to_core_init(), steps, driven, memmap, latency
+            image, state.to_core_init(), steps, driven, memmap, latency, **options
         )
     else:
         oracle_states = spec.q0(image, memmap, extns, steps = steps, interrupts = interrupts,
                                 trace = True)
         result = target.run(
-            image, init, steps, driven, memmap, latency, reset_extns = extns
+            image, init, steps, driven, memmap, latency, reset_extns = extns, **options
         )
 
     check_lengths(oracle_states, result, steps)

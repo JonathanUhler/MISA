@@ -1,17 +1,23 @@
 from abc import ABC, abstractmethod
 from dataclasses import astuple, dataclass
+from typing import ClassVar
 
 from amaranth import Cat, Module, Value
 from amaranth.sim import Simulator
 
 from misa_hw.init import CoreInit
 from misa_hw.misa_core import CORE_STATE_CODES, CoreState, MisaCore
+from misa_hw.qspi_controller import TCEM_PERIODS
+from misa_hw.tt_um_misa import TtUmMisa
 
 from memory import MemMap, MemoryBfm, MemoryLatency
+from pmod import PmodBus, PmodDevice
 from state import CSR_REG_NAMES, MPU_REGION_COUNT, MisaState
 
 
 HALTED_CODE: int = CORE_STATE_CODES[CoreState.HALTED]
+
+TOP_HALF_PERIOD: float = 0.5e-6
 
 CYCLES_PER_BOUNDARY: int = 512
 DEFAULT_MAX_CYCLES: int = 1 << 20
@@ -85,12 +91,31 @@ class PinDriver:
         return tuple(pulse for pulse in self.pulses if (pulse not in self.fired))
 
 
+def sample_core(ctx: object, core: MisaCore, memory: bytes, halted: bool) -> MisaState:
+    csr_file: object = core.csr_reg_file
+    mpu: object = csr_file.mpu_unit
+
+    return MisaState(
+        gp_regs = tuple(ctx.get(signal) for signal in core.gp_reg_file.gp_regs),
+        csrs = {
+            name: ctx.get(core.cntxt_data if (name == "cntxt") else getattr(csr_file, name))
+            for name in CSR_REG_NAMES
+        },
+        mpu_regions = tuple(ctx.get(mpu.regions[slot]) for slot in range(MPU_REGION_COUNT)),
+        mpu_index = ctx.get(mpu.index),
+        pc = ctx.get(core.pc),
+        halted = halted,
+        memory = memory
+    )
+
+
 class RunResult:
 
     def __init__(self, states: list, bfm: MemoryBfm, cycles: int, boundaries: int = None,
-                 boundary_cycles: tuple = (), pin: PinDriver = None) -> None:
+                 boundary_cycles: tuple = (), pin: PinDriver = None, pmod: PmodBus = None) -> None:
         self.states: list = states
         self.bfm: MemoryBfm = bfm
+        self.pmod: PmodBus = pmod
         self.cycles: int = cycles
         self.boundaries: int = (len(states) - int(self.halted)) if (boundaries is None) \
             else boundaries
@@ -256,13 +281,13 @@ class AmaranthTarget(Target):
 
             if (state == HALTED_CODE):
                 if (context.lingered >= context.linger):
-                    context.states.append(self._sample(ctx, core, bfm, True))
+                    context.states.append(sample_core(ctx, core, bfm.snapshot(), True))
                     return
                 context.lingered += 1
             elif (boundary):
                 context.boundary()
                 if (context.wanted()):
-                    context.states.append(self._sample(ctx, core, bfm, False))
+                    context.states.append(sample_core(ctx, core, bfm.snapshot(), False))
                 if (context.ends_here()):
                     return
 
@@ -317,19 +342,249 @@ class AmaranthTarget(Target):
                          tuple(context.boundary_cycles), context.pin)
 
 
-    def _sample(self, ctx: object, core: MisaCore, bfm: MemoryBfm, halted: bool) -> MisaState:
-        csr_file: object = core.csr_reg_file
-        mpu: object = csr_file.mpu_unit
+class Board:
 
-        return MisaState(
-            gp_regs = tuple(ctx.get(signal) for signal in core.gp_reg_file.gp_regs),
-            csrs = {
-                name: ctx.get(core.cntxt_data if (name == "cntxt") else getattr(csr_file, name))
-                for name in CSR_REG_NAMES
-            },
-            mpu_regions = tuple(ctx.get(mpu.regions[slot]) for slot in range(MPU_REGION_COUNT)),
-            mpu_index = ctx.get(mpu.index),
-            pc = ctx.get(core.pc),
-            halted = halted,
-            memory = bfm.snapshot()
+    UI_INTERRUPT: ClassVar[int] = 0
+    UI_BUS_GRANTED: ClassVar[int] = 1
+    UI_DEVICE_SHIFT: ClassVar[int] = 2
+    UI_VIEW_SHIFT: ClassVar[int] = 4
+    DEVICE_CODES: ClassVar[dict] = {
+        PmodDevice.RAM_A: 0b00, PmodDevice.RAM_B: 0b01, PmodDevice.FLASH: 0b10
+    }
+
+
+    def __init__(self, device: PmodDevice = PmodDevice.RAM_A, device_code: int = None) -> None:
+        self.device: PmodDevice = device
+        self.device_code: int = self.DEVICE_CODES[device] if (device_code is None) \
+            else device_code
+        self.granted: bool = True
+        self.view: int = 0
+        self.reset: bool = False
+        self.interrupt: int = 0
+
+
+    def ui_in(self) -> int:
+        return (self.interrupt << self.UI_INTERRUPT) | (int(self.granted) << self.UI_BUS_GRANTED) \
+            | (self.device_code << self.UI_DEVICE_SHIFT) | (self.view << self.UI_VIEW_SHIFT)
+
+
+    def cycle(self, run: "TopRun") -> None:
+        ...
+
+
+class _TopRunContext(_RunContext):
+
+    def __init__(self, pmod: PmodBus, board: Board, steps: int, max_cycles: int, record: bool,
+                 pin: PinDriver, linger: int) -> None:
+        super().__init__(None, steps, max_cycles, record, pin, linger)
+        self.pmod: PmodBus = pmod
+        self.board: Board = board
+        self.error: AssertionError = None
+
+
+class TopRun:
+
+    def __init__(self, ctx: object, top: TtUmMisa, context: _TopRunContext) -> None:
+        self.ctx: object = ctx
+        self.top: TtUmMisa = top
+        self.core: MisaCore = top.misa_core
+        self.context: _TopRunContext = context
+        self.pmod: PmodBus = context.pmod
+        self._ui_in: int = None
+        self._rst_n: int = None
+
+
+    @property
+    def cycles(self) -> int:
+        return self.context.cycles
+
+
+    @property
+    def boundaries(self) -> int:
+        return self.context.boundaries
+
+
+    def apply(self) -> None:
+        board: Board = self.context.board
+        ui_in: int = board.ui_in()
+        if (ui_in != self._ui_in):
+            self.ctx.set(self.top.ui_in, ui_in)
+            self._ui_in = ui_in
+        rst_n: int = int(not board.reset)
+        if (rst_n != self._rst_n):
+            self.ctx.set(self.top.rst_n, rst_n)
+            self._rst_n = rst_n
+
+
+    def view(self, view: int) -> int:
+        self.context.board.view = view
+        self.apply()
+        return self.ctx.get(self.top.uo_out)
+
+
+    def restart(self) -> None:
+        context: _TopRunContext = self.context
+        context.states = []
+        context.boundaries = 0
+        context.boundary_cycles = []
+        context.lingered = 0
+
+
+class TopTarget(Target):
+
+    name: str = "top"
+
+
+    def __init__(self, tcem_periods: int = TCEM_PERIODS) -> None:
+        self.tcem_periods: int = tcem_periods
+        self.builds: int = 0
+        self._cache: dict = {}
+        self._context: _TopRunContext = None
+
+
+    @property
+    def max_select(self) -> int:
+        return 2 * self.tcem_periods
+
+
+    def _build(self, init: CoreInit, reset_extns: int) -> tuple:
+        self.builds += 1
+        top: TtUmMisa = TtUmMisa(init, reset_extns, self.tcem_periods)
+        simulator: Simulator = Simulator(top)
+
+        async def drive(ctx: object) -> None:
+            try:
+                await self._drive(ctx, top)
+            except AssertionError as error:
+                self._context.error = error
+
+        simulator.add_testbench(drive)
+        return (top, simulator)
+
+
+    async def _drive(self, ctx: object, top: TtUmMisa) -> None:
+        context: _TopRunContext = self._context
+        pmod: PmodBus = context.pmod
+        board: Board = context.board
+        pin: PinDriver = context.pin
+        run: TopRun = TopRun(ctx, top, context)
+        probe: PackedView = PackedView((top.misa_core.state_data, top.misa_core.boundary_data))
+        pin.anchor(None, 0)
+        run.apply()
+
+        while (True):
+            board.cycle(run)
+            run.apply()
+            self._step_pmod(ctx, top, pmod)
+
+            state, boundary = probe.unpack(ctx.get(probe.value))
+            memory: bytes = None
+            if (board.reset):
+                pass
+            elif (state == HALTED_CODE):
+                if (context.lingered >= context.linger):
+                    memory = pmod.devices[board.device].snapshot()
+                    context.states.append(sample_core(ctx, top.misa_core, memory, True))
+                    return
+                context.lingered += 1
+            elif (boundary):
+                context.boundary()
+                if (context.wanted()):
+                    memory = pmod.devices[board.device].snapshot()
+                    context.states.append(sample_core(ctx, top.misa_core, memory, False))
+                if (context.ends_here()):
+                    return
+
+            board.interrupt = pin.at(context.cycles)
+            run.apply()
+
+            context.cycles += 1
+            if (context.cycles > context.max_cycles):
+                context.failure = (
+                    f"no halt and no further boundary after {context.max_cycles} cycles "
+                    f"({context.boundaries} boundaries so far, requested {context.steps}, "
+                    f"state_data={state}); the core is stuck"
+                )
+                return
+
+            ctx.set(top.clk, 1)
+            await ctx.delay(TOP_HALF_PERIOD)
+            ctx.set(top.clk, 0)
+            await ctx.delay(TOP_HALF_PERIOD)
+
+
+    def _step_pmod(self, ctx: object, top: TtUmMisa, pmod: PmodBus) -> None:
+        out: int = ctx.get(top.uio_out)
+        enable: int = ctx.get(top.uio_oe)
+
+        def line(pin: int, pulled: int) -> int:
+            return ((out >> pin) & 1) if ((enable >> pin) & 1) else pulled
+
+        cs_n: dict = {name: line(pin, 1) for name, pin in PmodBus.CS_PINS.items()}
+        sck: int = line(PmodBus.SCK_PIN, 0)
+        sd_out: int = 0
+        sd_oe: int = 0
+        for bit, pin in enumerate(PmodBus.SD_PINS):
+            sd_out |= ((out >> pin) & 1) << bit
+            sd_oe |= ((enable >> pin) & 1) << bit
+
+        sd_in: int = pmod.step(cs_n, sck, sd_out, sd_oe)
+
+        levels: int = sck << PmodBus.SCK_PIN
+        for name, pin in PmodBus.CS_PINS.items():
+            levels |= cs_n[name] << pin
+        for bit, pin in enumerate(PmodBus.SD_PINS):
+            levels |= ((sd_in >> bit) & 1) << pin
+        ctx.set(top.uio_in, levels)
+
+
+    def run(self, image: bytes, init: CoreInit, steps: int, pin: tuple,
+            memmap: MemMap, latency: MemoryLatency = None, reset_extns: int = None,
+            max_cycles: int = None, record: bool = True, linger: int = 0, board: Board = None,
+            images: dict = None, allow_aborts: bool = False) -> RunResult:
+        if (memmap != MemMap.everything()):
+            raise ValueError(
+                f"{self.name}: the QSPI controller maps every address and grants every access, so "
+                f"a run with any other memory map cannot be compared against misa-spec here"
+            )
+        if (latency is not None):
+            raise ValueError(f"{self.name}: the Pmod's own protocol sets the memory latency, so a "
+                             f"{latency.name} latency profile cannot apply")
+
+        board = board or Board()
+        pmod: PmodBus = PmodBus.with_images(
+            {**(images or {}), board.device: image}, max_select = self.max_select,
+            allow_aborts = allow_aborts
         )
+
+        key: tuple = (reset_extns, None if (init is None) else astuple(init))
+        fresh: bool = key not in self._cache
+        if (fresh):
+            self._cache[key] = self._build(init, reset_extns)
+        top, simulator = self._cache[key]
+
+        if (max_cycles is None):
+            max_cycles = DEFAULT_MAX_CYCLES if (steps is None) \
+                else CYCLES_PER_BOUNDARY * (steps + 2)
+
+        self._context = _TopRunContext(pmod, board, steps, max_cycles, record, PinDriver(pin),
+                                       linger)
+        if (not fresh):
+            simulator.reset()
+        simulator.run()
+
+        context: _TopRunContext = self._context
+        if (context.error is not None):
+            raise context.error
+        if (context.failure):
+            raise RuntimeError(f"{self.name}: {context.failure}")
+
+        unfired: tuple = context.pin.unfired()
+        if (unfired):
+            raise RuntimeError(
+                f"{self.name}: {unfired} never raised the pin, because the run passed through "
+                f"{context.boundaries} boundaries and the pulse is anchored to one it never reached"
+            )
+
+        return RunResult(context.states, None, context.cycles, context.boundaries,
+                         tuple(context.boundary_cycles), context.pin, pmod)

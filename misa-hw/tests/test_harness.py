@@ -10,6 +10,7 @@ from memory import (
     MemoryLatency, ZeroLatency, FixedLatency, RandomLatency,
     MEMORY_SIZE, MemMap, MemoryBfm
 )
+from pmod import ALL_LINES, PSRAM_PAGE_SIZE, PmodBus, PmodDevice, PmodError, QpiCommand
 from programs import (
     FAULT_VECTOR, RESET_VECTOR, SYSCALL_VECTOR, VECTOR_TABLE_LO, bringup_image, cause_word,
     encode, patched
@@ -523,3 +524,155 @@ def test_lockstep_detects_an_injected_fault(target: Target, spec: SpecDriver,
         state.diff(produced) for state, produced in zip(oracle, design.states)
     ]
     assert any(differences), "corrupting an instruction produced no observable difference"
+
+
+def qpi_nibbles(*values: tuple) -> list:
+    nibbles: list = []
+    for value, width in values:
+        for shift in range(8 * width - 4, -4, -4):
+            nibbles.append((value >> shift) & ALL_LINES)
+    return nibbles
+
+
+def clock_frame(bus: PmodBus, device: PmodDevice, out: list, wait: int = 0, read: int = 0,
+                drive_during_read: bool = False, enables: list = None) -> list:
+    selected: dict = {name: int(name != device) for name in PmodDevice}
+    released: dict = {name: 1 for name in PmodDevice}
+    lines: list = list(enables or [ALL_LINES] * len(out))
+    read_enable: int = ALL_LINES if (drive_during_read) else 0
+    periods: list = list(zip(out, lines)) + [(0, read_enable)] * (wait + read)
+
+    sampled: list = []
+    for index, (nibble, enable) in enumerate(periods):
+        level: int = bus.step(selected, 0, nibble, enable)
+        if (index >= len(out) + wait):
+            sampled.append(level)
+        bus.step(selected, 1, nibble, enable)
+    bus.step(released, 0, 0, 0)
+    return sampled
+
+
+def bytes_of(nibbles: list) -> bytes:
+    return bytes((high << 4) | low for high, low in zip(nibbles[0::2], nibbles[1::2]))
+
+
+def pmod_with(seed: int = 7, **options: object) -> PmodBus:
+    return PmodBus.with_images({}, seed = seed, **options)
+
+
+def test_the_pmod_model_reads_and_writes_in_qpi_framing() -> None:
+    bus: PmodBus = pmod_with()
+    ram: bytearray = bus.devices[PmodDevice.RAM_A].memory
+
+    fast: list = clock_frame(bus, PmodDevice.RAM_A,
+                             qpi_nibbles((QpiCommand.FAST_READ, 1), (0x1234, 3)), wait = 4, read = 4)
+    assert bytes_of(fast) == bytes(ram[0x1234:0x1236])
+
+    quad: list = clock_frame(bus, PmodDevice.RAM_A,
+                             qpi_nibbles((QpiCommand.FAST_READ_QUAD, 1), (0x2000, 3)), wait = 6,
+                             read = 2)
+    assert bytes_of(quad) == bytes(ram[0x2000:0x2001])
+
+    clock_frame(bus, PmodDevice.RAM_A,
+                qpi_nibbles((QpiCommand.WRITE, 1), (0x3000, 3), (0xA55A, 2)))
+    assert bytes(ram[0x3000:0x3002]) == b"\xa5\x5a"
+
+    logged: list = [(entry.command, entry.address, bytes(entry.data), entry.write, entry.aborted)
+                    for entry in bus.transactions()]
+    assert logged == [
+        (QpiCommand.FAST_READ, 0x1234, bytes(ram[0x1234:0x1236]), False, False),
+        (QpiCommand.FAST_READ_QUAD, 0x2000, bytes(ram[0x2000:0x2001]), False, False),
+        (QpiCommand.WRITE, 0x3000, b"\xa5\x5a", True, False)
+    ]
+
+
+def test_the_pmod_flash_drops_writes() -> None:
+    bus: PmodBus = pmod_with()
+    flash: bytearray = bus.devices[PmodDevice.FLASH].memory
+    before: bytes = bytes(flash)
+    clock_frame(bus, PmodDevice.FLASH, qpi_nibbles((QpiCommand.WRITE, 1), (0x0010, 3), (0x00, 1)))
+    assert bytes(flash) == before
+
+
+def test_an_aborted_pmod_write_writes_nothing_when_aborts_are_allowed() -> None:
+    bus: PmodBus = pmod_with(allow_aborts = True)
+    ram: bytearray = bus.devices[PmodDevice.RAM_B].memory
+    before: int = ram[0x0400]
+    clock_frame(bus, PmodDevice.RAM_B, qpi_nibbles((QpiCommand.WRITE, 1), (0x0400, 3)) + [0x5])
+    assert ram[0x0400] == before
+    assert bus.transactions()[-1].aborted
+
+
+def read_past_page(bus: PmodBus) -> None:
+    clock_frame(bus, PmodDevice.RAM_A,
+                qpi_nibbles((QpiCommand.FAST_READ, 1), (PSRAM_PAGE_SIZE - 1, 3)), wait = 4,
+                read = 4)
+
+
+def drive_during_read(bus: PmodBus) -> None:
+    clock_frame(bus, PmodDevice.RAM_A, qpi_nibbles((QpiCommand.FAST_READ, 1), (0x0100, 3)),
+                wait = 4, read = 2, drive_during_read = True)
+
+
+def unknown_command(bus: PmodBus) -> None:
+    clock_frame(bus, PmodDevice.RAM_A, qpi_nibbles((0x9F, 1), (0x0000, 3)))
+
+
+def far_address(bus: PmodBus) -> None:
+    clock_frame(bus, PmodDevice.RAM_A, qpi_nibbles((QpiCommand.FAST_READ, 1), (0x010000, 3)),
+                wait = 4, read = 2)
+
+
+def undriven_command(bus: PmodBus) -> None:
+    out: list = qpi_nibbles((QpiCommand.FAST_READ, 1), (0x0000, 3))
+    clock_frame(bus, PmodDevice.RAM_A, out, wait = 4, read = 2,
+                enables = [0b0111] + [ALL_LINES] * (len(out) - 1))
+
+
+def incomplete_write(bus: PmodBus) -> None:
+    clock_frame(bus, PmodDevice.RAM_A, qpi_nibbles((QpiCommand.WRITE, 1), (0x0000, 3)) + [0x1])
+
+
+def two_selected(bus: PmodBus) -> None:
+    bus.step({PmodDevice.FLASH: 1, PmodDevice.RAM_A: 0, PmodDevice.RAM_B: 0}, 0, 0, 0)
+
+
+def selected_with_sck_high(bus: PmodBus) -> None:
+    bus.step({PmodDevice.FLASH: 1, PmodDevice.RAM_A: 0, PmodDevice.RAM_B: 1}, 1, 0, 0)
+
+
+def changed_on_the_rising_edge(bus: PmodBus) -> None:
+    selected: dict = {PmodDevice.FLASH: 1, PmodDevice.RAM_A: 0, PmodDevice.RAM_B: 1}
+    bus.step(selected, 0, 0x0, ALL_LINES)
+    bus.step(selected, 1, 0x1, ALL_LINES)
+
+
+def long_select(bus: PmodBus) -> None:
+    clock_frame(bus, PmodDevice.RAM_A, qpi_nibbles((QpiCommand.FAST_READ, 1), (0x0000, 3)),
+                wait = 4, read = 8)
+
+
+def back_to_back(bus: PmodBus) -> None:
+    selected: dict = {PmodDevice.FLASH: 1, PmodDevice.RAM_A: 0, PmodDevice.RAM_B: 1}
+    clock_frame(bus, PmodDevice.RAM_A, qpi_nibbles((QpiCommand.FAST_READ, 1), (0x0000, 3)),
+                wait = 4, read = 2)
+    bus.step(selected, 0, 0, 0)
+
+
+@mark.parametrize("violation, options, problem", [
+    (read_past_page, {}, "past the end of its 1024-byte page"),
+    (drive_during_read, {}, "drives SD lines"),
+    (unknown_command, {}, "does not implement"),
+    (far_address, {}, "outside the 64 KiB window"),
+    (undriven_command, {}, "floating"),
+    (incomplete_write, {}, "ended in the middle of a phase"),
+    (two_selected, {}, "selected together"),
+    (selected_with_sck_high, {}, "SCK low when CS falls"),
+    (changed_on_the_rising_edge, {}, "changed the SD lines on the rising edge"),
+    (long_select, {"max_select": 32}, "over the 32 cycle limit"),
+    (back_to_back, {"min_deselect": 2}, "minimum chip select high time")
+], ids = lambda value: value.__name__ if (callable(value)) else None)
+def test_the_pmod_model_rejects_a_protocol_violation(violation: object, options: dict,
+                                                     problem: str) -> None:
+    with raises(PmodError, match = problem):
+        violation(pmod_with(**options))

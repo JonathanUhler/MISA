@@ -12,7 +12,7 @@ from .qspi_controller import TCEM_PERIODS, ChipSelect, QspiController
 # These are a property of the Pmod's architecture/PCB, and cannot be chosen.
 UIO_SCK: int = 3
 UIO_SD: tuple = (1, 2, 4, 5)
-UIO_CS: tuple = (0, 6, 7)
+UIO_CS: dict = {ChipSelect.FLASH: 0, ChipSelect.RAM_A: 6, ChipSelect.RAM_B: 7}
 
 UI_INTERRUPT: int = 0
 UI_BUS_GRANTED: int = 1
@@ -106,8 +106,8 @@ class TtUmMisa(Component):
         drive: list = [C(0, 1)] * len(self.uio_oe)
 
         value[UIO_SCK], drive[UIO_SCK] = self.qspi_controller.sck, C(1, 1)
-        for index, pin in enumerate(UIO_CS):
-            value[pin], drive[pin] = self.qspi_controller.cs_n[index], C(1, 1)
+        for select, pin in UIO_CS.items():
+            value[pin], drive[pin] = self.qspi_controller.cs_n[select], C(1, 1)
         for index, pin in enumerate(UIO_SD):
             value[pin], drive[pin] = \
                 self.qspi_controller.sd_o[index], self.qspi_controller.sd_oe[index]
