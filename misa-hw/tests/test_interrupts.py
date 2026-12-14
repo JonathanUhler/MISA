@@ -12,12 +12,13 @@ from generators import (
 )
 from memory import FixedLatency, MemMap, MemoryLatency, ZeroLatency, memmap_with
 from programs import (
-    INTERRUPT_VECTOR, PAGE_SIZE, PROGRAM_BASE, addr_of, alu_inst, bringup_image, cause_word,
-    csr_write_words, expect_finish, flags_word, halt_inst, jal_inst, jmp_csr_inst, load_inst,
-    rrc_inst, rsr_inst, set_inst, store_inst, syscall_inst
+    FAULT_VECTOR, INTERRUPT_VECTOR, PAGE_SIZE, PROGRAM_BASE, RESET_VECTOR, addr_of, alu_inst,
+    bringup_image, cause_word, csr_write_words, expect_finish, flags_word, halt_inst, jal_inst,
+    jmp_csr_inst, jmp_inst, load_inst, rrc_inst, rsr_inst, set_inst, store_inst, syscall_inst,
+    wsr_inst
 )
 from spec import SpecDriver
-from state import MisaState
+from state import MisaState, cntxt_merge
 from target import (
     INT_PIN_FIRST, INT_PIN_LEAD, IntPulse, RunResult, Target, pin_for_step, pin_schedule
 )
@@ -341,18 +342,6 @@ def test_an_oracle_step_is_not_a_pin_schedule(target: Target) -> None:
         calibrate(target, ZeroLatency(), (3,))
 
 
-def test_a_pin_edge_with_interrupts_disabled_stays_pending(directed: Directed) -> None:
-    program: PinProgram = CALIBRATION
-    step: int = PIN_ANCHOR + 1
-    states: list = directed.run(program.image(), steps = program.limit(0), interrupts = (step,))
-
-    assert pending_from(states) == step, "the edge is latched in the state it lands on"
-    assert all(state.pend_ir for state in states[step:]), \
-        "and stays latched, since interrupts are never enabled to take it"
-    assert landing(states) is None
-    assert states[-1].halted
-
-
 @mark.parametrize("program, step", PIN_CASES, ids = program_label)
 def test_an_interrupt_arrives_at_the_boundary_the_oracle_fires_at(directed: Directed,
                                                                   program: PinProgram,
@@ -438,7 +427,7 @@ def returned_from(states: list, taken: int, handler: tuple) -> int:
     return taken + 1 + len(handler)
 
 
-def test_a_pin_edge_during_an_interrupt_entry_is_taken_after_the_return(
+def test_cx_10_a_pin_edge_during_an_interrupt_entry_sets_pend_ir_again(
         directed: Directed) -> None:
     program: PinProgram = STRAIGHT
     step: int = ENABLED + 3
@@ -459,7 +448,74 @@ def test_a_pin_edge_during_an_interrupt_entry_is_taken_after_the_return(
     assert states[-1].halted
 
 
-def test_a_pin_edge_during_another_handlers_entry_is_taken(directed: Directed) -> None:
+@mark.parametrize("profile", CYCLE_PROFILES, ids = program_label)
+def test_cx_10_an_edge_on_the_cycle_the_interrupt_is_taken_sets_pend_ir_again(
+        target: Target, spec: SpecDriver, profile: MemoryLatency) -> None:
+    directed: Directed = Directed(target, spec, profile)
+    program: PinProgram = COUNTING
+    image: bytes = program.image()
+    step: int = ENABLED + PIN_ANCHOR
+    first: IntPulse = pin_for_step(step)
+
+    taken: tuple = directed.journal(image, steps = program.limit(),
+                                    pin = (first,)).boundary_cycles
+    colliding: IntPulse = IntPulse(step - 1, taken[step] - INT_PIN_LEAD - taken[step - 1])
+    pin: tuple = (first, colliding)
+
+    result: RunResult = directed.journal(image, steps = program.limit(taken = 2), pin = pin)
+    assert result.pin.windows[1][0] + INT_PIN_LEAD == result.boundary_cycles[step], \
+        "the second edge is detected on the cycle the first interrupt is taken and PendIr cleared"
+
+    states: list = directed.run(image, steps = program.limit(taken = 2),
+                                interrupts = (step, step + 1), pin = pin)
+
+    assert landing(states) == step
+    assert states[step + 1].pend_ir, (
+        "an edge on the cycle PendIr is cleared sets it again, rather than being absorbed into "
+        "the interrupt being taken"
+    )
+    assert handler_entries(states, INTERRUPT_BASE) == 2
+    assert states[-1].halted
+
+
+WAITING_PROFILES: tuple = (FixedLatency(2), FixedLatency(4))
+
+
+@mark.parametrize("profile", WAITING_PROFILES, ids = program_label)
+def test_an_interrupt_pending_during_a_fetch_is_taken_when_the_fetch_completes(
+        target: Target, spec: SpecDriver, profile: MemoryLatency) -> None:
+    directed: Directed = Directed(target, spec, profile)
+    program: PinProgram = COUNTING
+    image: bytes = program.image()
+    step: int = ENABLED + PIN_ANCHOR + 1
+
+    cycles: tuple = directed.journal(image, steps = program.limit(0)).boundary_cycles
+    late: IntPulse = IntPulse(step - 1, cycles[step] - INT_PIN_LEAD - 2 - cycles[step - 1])
+    result: RunResult = directed.journal(image, steps = program.limit(), pin = (late,))
+    pending: int = result.pin.windows[0][0] + INT_PIN_LEAD + 1
+    reads: list = [access.addr for access in result.bfm.accesses]
+    vector: int = reads.index(INTERRUPT_VECTOR)
+
+    assert pending < result.boundary_cycles[step], "PendIr is set before the fetch completes"
+    assert reads[vector - 1] == addr_of(step), (
+        "the fetch of the preempted instruction had started before PendIr was set, and it "
+        "completed before the interrupt was taken, so this is the second take point"
+    )
+
+    states: list = directed.run(image, steps = program.limit(), interrupts = (step,),
+                                pin = (late,))
+
+    assert landing(states) == step, (
+        "an interrupt which becomes pending while a fetch is in flight is taken when the fetch "
+        "completes, so PendIr must not be cleared while the fetch is still waiting"
+    )
+    assert states[step + 1].csrs["retir"] == addr_of(step)
+    assert handler_entries(states, INTERRUPT_BASE) == 1
+    assert states[-1].halted
+
+
+def test_cx_26_an_interrupt_is_taken_inside_a_system_call_context(
+        directed: Directed) -> None:
     program: PinProgram = SYSCALL
     step: int = SYSCALL_ENTRY
     states: list = directed.run(program.image(), steps = program.limit(), interrupts = (step,))
@@ -536,7 +592,7 @@ def test_an_injected_pending_interrupt_is_taken_at_the_first_boundary(directed: 
 TOP_WORD: int = 0xFFFF
 
 
-def test_an_interrupt_takes_precedence_over_a_program_counter_overflow(
+def test_cx_22_an_interrupt_preempts_the_fetch_a_program_counter_overflow_faults(
         directed: Directed) -> None:
     program: PinProgram = STRAIGHT
     image: bytes = program.image()
@@ -807,7 +863,7 @@ def test_rst_04_an_interrupt_is_pending_once_the_pin_is_next_asserted(directed: 
     assert states[-1].halted
 
 
-def test_rst_04_an_edge_before_interrupts_are_enabled_is_taken_once_they_are(
+def test_cx_02_an_edge_before_interrupts_are_enabled_is_taken_right_after_the_write(
         directed: Directed) -> None:
     program: PinProgram = STRAIGHT
     states: list = directed.run(program.image(), steps = program.limit(), interrupts = (0,))
@@ -818,6 +874,457 @@ def test_rst_04_an_edge_before_interrupts_are_enabled_is_taken_once_they_are(
         "and the interrupt is taken on the boundary right after the write which enables them"
     assert states[ENABLED + 1].csrs["retir"] == addr_of(ENABLED)
     assert handler_entries(states, INTERRUPT_BASE) == 1
+    assert states[-1].halted
+
+
+PENDING: int = CntxtField.EN_IR | CntxtField.PEND_IR
+
+RETI_WORD: int = jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RETIR)
+RETS_WORD: int = jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RETSC)
+
+TAIL: tuple = (set_inst(GpReg.RA, 0x01), set_inst(GpReg.RB, 0x02), halt_inst(GpReg.RA))
+
+SAVED_FLAGS: int = flags_word(z = 0, c = 1, n = 1, v = 0)
+WRITTEN_FLAGS: int = flags_word(z = 1, c = 0, n = 0, v = 1)
+
+
+def flags_ir(flags: int) -> int:
+    return flags << 8
+
+
+def injected(directed: Directed, words: tuple, blocks: dict = None, memmap: MemMap = EVERYTHING,
+             steps: int = None, interrupts: tuple = (), **seeded: object) -> list:
+    image: bytes = directed_image(words, blocks = blocks)
+    seeded.setdefault("cntxt", PENDING)
+    state: MisaState = directed.seed(image, memmap, **seeded)
+    return directed.resume(state, image, memmap, steps = steps, interrupts = interrupts)
+
+
+def scratch_pair(state: MisaState) -> int:
+    return (state.gp_regs[GpReg.RSCRATCH0] << 8) | state.gp_regs[GpReg.RSCRATCH1]
+
+
+MASKINGS: tuple = (
+    ("en-ir-clear", 0x0000, DEFAULT_EXTNS, True),
+    ("in-ir-set", CntxtField.EN_IR | CntxtField.IN_IR, DEFAULT_EXTNS, True),
+    ("extension-disabled", CntxtField.EN_IR, NO_INTERRUPT, False)
+)
+
+
+@mark.parametrize("name, cntxt, extns, latched", MASKINGS, ids = program_label)
+def test_cx_06_a_masked_edge_latches_and_a_disabled_one_is_discarded(directed: Directed,
+                                                                      name: str, cntxt: int,
+                                                                      extns: int,
+                                                                      latched: bool) -> None:
+    program: PinProgram = CALIBRATION
+    image: bytes = program.image()
+    step: int = PIN_ANCHOR + 1
+    state: MisaState = directed.seed(image, extns = extns, cntxt = cntxt)
+
+    states: list = directed.resume(state, image, steps = program.limit(0), interrupts = (step,))
+
+    assert landing(states) is None, "no masked interrupt is taken"
+    if (latched):
+        assert pending_from(states) == step, "a masked edge sets CNTXT.PendIr where it lands"
+        assert all(state.pend_ir for state in states[step:]), "and it stays set"
+    else:
+        assert pending_from(states) is None, \
+            "an edge while the Interrupt Extension is disabled is discarded, not latched"
+    assert len(states) - 1 == program.steps and states[-1].halted
+
+
+UNMASKINGS: tuple = (
+    ("en-ir-set", CntxtField.PEND_IR, DEFAULT_EXTNS,
+     csr_write_words(CsrReg.CNTXT, CntxtField.EN_IR)),
+    ("in-ir-cleared", PENDING | CntxtField.IN_IR, DEFAULT_EXTNS,
+     csr_write_words(CsrReg.CNTXT, CntxtField.EN_IR)),
+    ("reti", PENDING | CntxtField.IN_IR, DEFAULT_EXTNS, (RETI_WORD,)),
+    ("extension-enabled", PENDING, NO_INTERRUPT, csr_write_words(CsrReg.EXTNS, DEFAULT_EXTNS))
+)
+
+
+@mark.parametrize("name, cntxt, extns, unmasking", UNMASKINGS, ids = program_label)
+def test_cx_07_an_unmasking_instruction_lets_the_next_boundary_take_the_interrupt(
+        directed: Directed, name: str, cntxt: int, extns: int, unmasking: tuple) -> None:
+    resumed: int = addr_of(len(unmasking))
+    states: list = injected(directed, unmasking + TAIL, cntxt = cntxt, extns = extns,
+                            csrs = {"retir": resumed})
+
+    assert all(state.pend_ir for state in states[:len(unmasking) + 1]), \
+        "the interrupt is pending, and masked, until the unmasking instruction completes"
+    assert landing(states) == len(unmasking), \
+        "it is taken on the boundary right after that instruction, with no shadow cycle"
+    assert states[len(unmasking) + 1].csrs["retir"] == resumed
+
+
+@mark.parametrize("step, taken", ((2, True), (3, False)), ids = ("before", "after"))
+def test_cx_08_a_write_which_clears_en_ir_blocks_the_very_next_boundary(directed: Directed,
+                                                                        step: int,
+                                                                        taken: bool) -> None:
+    words: tuple = csr_write_words(CsrReg.CNTXT, 0x0000) + TAIL
+    writing: int = len(words) - len(TAIL) - 1
+
+    states: list = injected(directed, words, cntxt = CntxtField.EN_IR, interrupts = (step,))
+
+    if (taken):
+        assert landing(states) == writing, (
+            "an edge which lands at the boundary of the WSR is taken there, preempting it, "
+            "because the write has not happened yet"
+        )
+        return
+    assert landing(states) is None, (
+        "an edge which lands during the WSR finds EnIr already clear at the next boundary, so "
+        "there is no grace period in which it is still taken"
+    )
+    assert states[step].pend_ir and not states[step].en_ir
+    assert states[-1].halted and states[-1].pend_ir
+
+
+def test_cx_09_a_tail_chained_entry_saves_what_the_return_restored(directed: Directed) -> None:
+    program: PinProgram = STRAIGHT
+    step: int = ENABLED + 3
+    inside: int = step + 1
+    returned: int = returned_from([], step, program.handler)
+
+    states: list = directed.run(program.image(), steps = program.limit(taken = 2),
+                                interrupts = (step, inside + 1),
+                                pin = (pin_for_step(step), IntPulse(inside, 0)))
+    first: MisaState = states[step + 1]
+    back: MisaState = states[returned]
+    chained: MisaState = states[returned + 1]
+
+    assert first.flags_ir != 0x0, "the first interrupt preempted live flags"
+    assert landing(states[returned:]) == 0, "the second interrupt is taken right after RETI"
+    assert chained.csrs["retir"] == back.pc == addr_of(step), \
+        "RETIR is the target of the RETI, which is the instruction still not run"
+    assert chained.csrs["rscir"] == scratch_pair(back) == first.csrs["rscir"], \
+        "RSCIR is saved again from the scratch pair the RETI restored"
+    assert chained.flags_ir == back.masked_csr("flags") == first.flags_ir, \
+        "and CNTXT.FlagsIr from the FLAGS it restored"
+    assert states[-1].halted
+
+
+def test_cx_11_an_unreadable_interrupt_vector_does_not_livelock(directed: Directed) -> None:
+    memmap: MemMap = memmap_with(((INTERRUPT_VECTOR, INTERRUPT_VECTOR + 1, None),))
+    fault_handler: tuple = (set_inst(GpReg.RC, 0x01), set_inst(GpReg.RD, 0x02), halt_inst())
+
+    states: list = injected(directed, TAIL, blocks = {HANDLER_BASE: fault_handler},
+                            memmap = memmap)
+    entry: MisaState = expect_fault(states, FaultKind.UNMAPPED_ADDRESS, AccessKind.READ,
+                                    at = INTERRUPT_VECTOR)
+
+    assert not entry.pend_ir, "the failed entry clears CNTXT.PendIr"
+    assert entry.en_ir and not entry.in_ir, \
+        "and commits nothing else, so the fault handler runs unmasked"
+    assert handler_entries(states, HANDLER_BASE) == 1, \
+        "the fault handler is not preempted by the same interrupt, which would fault again"
+    assert states[-1].halted and states[-1].pc == addr_of(len(fault_handler) - 1, HANDLER_BASE)
+
+
+@mark.parametrize("after", LATE_AFTER_HALT, ids = lambda after: f"after{after}")
+def test_cx_12_a_halted_processor_does_not_latch_a_pin_edge(directed: Directed,
+                                                            after: int) -> None:
+    program: PinProgram = CALIBRATION
+    result: RunResult = directed.journal(program.image(), steps = program.limit(0),
+                                         pin = (IntPulse(program.steps - 1, after),),
+                                         linger = HALT_LINGER)
+
+    assert result.states[-1].halted
+    assert pending_from(result.states) is None, (
+        "with interrupts disabled CNTXT.PendIr is the only witness of an edge, and an edge "
+        "after the halt leaves it clear"
+    )
+
+
+RSCIR_WRITTEN: int = 0xBEEF
+
+
+def test_cx_13_a_return_restores_the_scratch_pair_from_rscir_high_byte_first(
+        directed: Directed) -> None:
+    handler: tuple = csr_write_words(CsrReg.RSCIR, RSCIR_WRITTEN) + (RETI_WORD,)
+    states: list = injected(directed, TAIL, blocks = {INTERRUPT_BASE: handler},
+                            regs = {GpReg.RSCRATCH0: SCRATCH_HIGH, GpReg.RSCRATCH1: SCRATCH_LOW})
+    entry: MisaState = states[1]
+    returned: MisaState = states[1 + len(handler)]
+
+    assert entry.csrs["rscir"] == (SCRATCH_HIGH << 8) | SCRATCH_LOW, \
+        "the entry saves RSCRATCH0 in the high byte of RSCIR and RSCRATCH1 in the low byte"
+    assert returned.pc == PROGRAM_BASE
+    assert returned.gp_regs[GpReg.RSCRATCH0] == RSCIR_WRITTEN >> 8
+    assert returned.gp_regs[GpReg.RSCRATCH1] == RSCIR_WRITTEN & 0xFF, \
+        "and RETI restores them from what the handler wrote, in the same order"
+
+
+def test_cx_14_a_return_restores_flags_from_flags_ir_as_the_handler_left_it(
+        directed: Directed) -> None:
+    rewritten: int = CntxtField.EN_IR | CntxtField.IN_IR | flags_ir(WRITTEN_FLAGS)
+    handler: tuple = csr_write_words(CsrReg.CNTXT, rewritten) + (RETI_WORD,)
+    states: list = injected(directed, TAIL, blocks = {INTERRUPT_BASE: handler},
+                            csrs = {"flags": SAVED_FLAGS})
+    entry: MisaState = states[1]
+    returned: MisaState = states[1 + len(handler)]
+
+    assert entry.flags_ir == SAVED_FLAGS, "the entry saves FLAGS in CNTXT.FlagsIr"
+    assert returned.pc == PROGRAM_BASE
+    assert returned.masked_csr("flags") == WRITTEN_FLAGS, \
+        "and RETI restores FLAGS from what the handler wrote there"
+
+
+NO_PRIVILEGE: int = DEFAULT_EXTNS & ~Extn.PRIVILEGE
+ENABLE_PRIVILEGE: tuple = csr_write_words(CsrReg.EXTNS, DEFAULT_EXTNS)
+DISABLE_PRIVILEGE: tuple = csr_write_words(CsrReg.EXTNS, NO_PRIVILEGE)
+
+
+def test_cx_16_enabling_privilege_inside_a_handler_restores_a_stale_ring_ir(
+        directed: Directed) -> None:
+    handler: tuple = ENABLE_PRIVILEGE + (RETI_WORD,)
+    states: list = injected(directed, TAIL, blocks = {INTERRUPT_BASE: handler},
+                            extns = NO_PRIVILEGE, cntxt = PENDING | CntxtField.RING_IR)
+    entry: MisaState = states[1]
+    returned: MisaState = states[1 + len(handler)]
+
+    assert entry.ring_ir == 1, \
+        "the entry does not save the ring bit while the extension is disabled, so RingIr is stale"
+    assert returned.ring == 1, "and RETI, with the extension enabled again, restores it anyway"
+    expect_fault(states, FaultKind.PRIV_ACCESS, AccessKind.EXECUTE, at = PROGRAM_BASE)
+
+
+def test_cx_31_disabling_privilege_inside_a_handler_skips_the_ring_restore(
+        directed: Directed) -> None:
+    handler: tuple = DISABLE_PRIVILEGE + (RETI_WORD,)
+    states: list = injected(directed, TAIL, blocks = {INTERRUPT_BASE: handler},
+                            cntxt = PENDING | CntxtField.RING)
+    entry: MisaState = states[1]
+    returned: MisaState = states[1 + len(handler)]
+
+    assert entry.ring_ir == 1 and entry.ring == 0, "the entry saved User Mode and left it"
+    assert returned.pc == PROGRAM_BASE
+    assert returned.ring == 0 and returned.ring_ir == 1, \
+        "RETI with the extension disabled does not restore the ring bit from CNTXT.RingIr"
+    assert states[-1].halted
+
+
+THREAD_RSCIR: int = 0xB0B1
+
+
+def test_cx_20_a_handler_can_switch_to_another_thread(directed: Directed) -> None:
+    switched: int = CntxtField.EN_IR | CntxtField.IN_IR | flags_ir(WRITTEN_FLAGS)
+    handler: tuple = (
+        csr_write_words(CsrReg.RETIR, SECOND_BASE)
+        + csr_write_words(CsrReg.RSCIR, THREAD_RSCIR)
+        + csr_write_words(CsrReg.CNTXT, switched)
+        + (RETI_WORD,)
+    )
+    other: tuple = (set_inst(GpReg.RB, 0xB1), halt_inst(GpReg.RB))
+    states: list = injected(directed, TAIL,
+                            blocks = {INTERRUPT_BASE: handler, SECOND_BASE: other})
+    resumed: MisaState = states[1 + len(handler)]
+
+    assert resumed.pc == SECOND_BASE, "RETI resumes the thread the handler named"
+    assert scratch_pair(resumed) == THREAD_RSCIR
+    assert resumed.masked_csr("flags") == WRITTEN_FLAGS, \
+        "with that thread's scratch pair and flags"
+    assert not resumed.in_ir and resumed.en_ir
+    assert states[-1].halted and states[-1].gp_regs[GpReg.RB] == 0xB1
+
+
+NESTED_MARK: int = 0x99
+NESTING_HANDLER: tuple = (
+    alu_inst(Op.OR, GpReg.RW, GpReg.RW, GpReg.RW),
+    jmp_inst(CmpFlag.NOT_EQUAL, GpReg.RX, GpReg.RY),       # RW is set once the handler is nested
+    rsr_inst(CsrReg.CNTXT, GpReg.RC, GpReg.RD),
+    rsr_inst(CsrReg.RETIR, GpReg.RE, GpReg.RF),
+    rsr_inst(CsrReg.RSCIR, GpReg.RU, GpReg.RV),
+    set_inst(GpReg.RW, 0x01)
+) + csr_write_words(CsrReg.CNTXT, CntxtField.EN_IR) + (
+    set_inst(GpReg.RT, 0x11),
+    wsr_inst(CsrReg.CNTXT, GpReg.RC, GpReg.RD),
+    wsr_inst(CsrReg.RETIR, GpReg.RE, GpReg.RF),
+    wsr_inst(CsrReg.RSCIR, GpReg.RU, GpReg.RV),
+    RETI_WORD
+)
+UNMASKED: int = 1 + NESTING_HANDLER.index(set_inst(GpReg.RT, 0x11))
+
+
+def test_cx_21_a_handler_can_unmask_itself_and_take_a_nested_interrupt(
+        directed: Directed) -> None:
+    nested: tuple = (set_inst(GpReg.RZ, NESTED_MARK), RETI_WORD)
+    states: list = injected(
+        directed, TAIL, blocks = {INTERRUPT_BASE: NESTING_HANDLER, SECOND_BASE: nested},
+        interrupts = (UNMASKED,), csrs = {"flags": SAVED_FLAGS},
+        regs = {
+            GpReg.RX: SECOND_BASE >> 8, GpReg.RY: SECOND_BASE & 0xFF,
+            GpReg.RSCRATCH0: SCRATCH_HIGH, GpReg.RSCRATCH1: SCRATCH_LOW
+        }
+    )
+    resumed: int = next(index for index, state in enumerate(states)
+                        if (index > 0) and (state.pc == PROGRAM_BASE))
+    back: MisaState = states[resumed]
+
+    assert states[UNMASKED + 1].pc == INTERRUPT_BASE, \
+        "the nested interrupt is taken as soon as the handler clears CNTXT.InIr"
+    assert states[UNMASKED + 1].csrs["retir"] == addr_of(UNMASKED - 1, INTERRUPT_BASE)
+    assert handler_entries(states, INTERRUPT_BASE) == 2
+    assert back.gp_regs[GpReg.RZ] == NESTED_MARK, "the nested handler ran"
+    assert scratch_pair(back) == (SCRATCH_HIGH << 8) | SCRATCH_LOW
+    assert back.masked_csr("flags") == SAVED_FLAGS, \
+        "and the outer return, from the CNTXT, RETIR and RSCIR it restored, resumes the thread"
+    assert not back.in_ir and back.en_ir
+    assert states[-1].halted
+
+
+def test_cx_22_a_sequential_overflow_is_raised_before_the_interrupt(directed: Directed) -> None:
+    image: bytes = directed_image((halt_inst(),),
+                                  vectors = {RESET_VECTOR: set_inst(GpReg.RA, 0x5A)})
+    state: MisaState = directed.seed(image, pc = RESET_VECTOR, cntxt = CntxtField.EN_IR)
+
+    states: list = directed.resume(state, image, interrupts = (1,))
+    entry: MisaState = expect_fault(states, FaultKind.PC_OVERFLOW, at = RESET_VECTOR)
+
+    assert handler_index(states, HANDLER_BASE) == 1, \
+        "the overflow belongs to the instruction which completed, so it is taken first"
+    assert entry.pend_ir and landing(states) == 1, \
+        "and the interrupt which landed with it preempts the fault handler's first instruction"
+    assert states[2].csrs["retir"] == HANDLER_BASE
+
+
+def test_cx_23_an_interrupt_entry_leaves_cause_and_fault_alone(directed: Directed) -> None:
+    marked_fault: int = 0xBEEF
+    states: list = injected(directed, TAIL, csrs = {"cause": CAUSE_MARK, "fault": marked_fault})
+    entry: MisaState = states[1]
+
+    assert entry.pc == INTERRUPT_BASE
+    assert entry.masked_csr("cause") == CAUSE_MARK and entry.csrs["fault"] == marked_fault
+
+
+def test_cx_24_a_fault_inside_an_interrupt_context_keeps_the_context_and_the_mask(
+        directed: Directed) -> None:
+    blocks: dict = {INTERRUPT_BASE: (ILLEGAL_WORD,), HANDLER_BASE: (RETI_WORD,)}
+    states: list = injected(directed, TAIL, blocks = blocks, interrupts = (1,))
+    entry: MisaState = expect_fault(states, FaultKind.ILLEGAL, at = INTERRUPT_BASE)
+    fault_index: int = handler_index(states, HANDLER_BASE)
+
+    assert entry.in_ir and entry.en_ir, "the fault changes neither CNTXT.InIr nor CNTXT.EnIr"
+    assert entry.pend_ir, "nor the CNTXT.PendIr the edge during the entry set again"
+    assert states[fault_index + 1].pc == PROGRAM_BASE, \
+        "the interrupt context masks it through the fault handler, which returns with RETI"
+    assert landing(states[fault_index + 1:]) == 0, "and it is taken right after that return"
+    assert handler_entries(states, INTERRUPT_BASE) == 2
+    assert states[-1].halted
+
+
+DISABLE_WORDS: tuple = (
+    set_inst(GpReg.RC, 0xFF & ~CntxtField.EN_IR),
+    rsr_inst(CsrReg.CNTXT, GpReg.RA, GpReg.RB),
+    alu_inst(Op.AND, GpReg.RB, GpReg.RB, GpReg.RC),
+    wsr_inst(CsrReg.CNTXT, GpReg.RA, GpReg.RB)
+)
+DISABLING: PinProgram = enabled(
+    "disabling", "the read-modify-write sequence which clears CNTXT.EnIr",
+    DISABLE_WORDS + (set_inst(GpReg.RD, 0x01), halt_inst(GpReg.RD)), len(DISABLE_WORDS) + 2
+)
+DISABLE_STEPS: tuple = tuple(range(ENABLED + 1, ENABLED + len(DISABLE_WORDS) + 1))
+
+
+@mark.parametrize("step", DISABLE_STEPS, ids = program_label)
+def test_cx_25_the_read_modify_write_disable_sequence_loses_no_interrupt(directed: Directed,
+                                                                         step: int) -> None:
+    program: PinProgram = DISABLING
+    states: list = directed.run(program.image(), steps = program.limit(), interrupts = (step,))
+    final: MisaState = states[-1]
+    taken: int = handler_entries(states, INTERRUPT_BASE)
+
+    assert taken + final.pend_ir == 1, \
+        "an edge anywhere in the sequence is either taken once or still pending at the end"
+    assert taken == int(step < DISABLE_STEPS[-1]), \
+        "it is taken unless it lands after the WSR, which has masked it"
+    assert not final.en_ir and not final.in_ir, \
+        "the sequence clears CNTXT.EnIr whether or not the handler ran inside it"
+    assert final.halted
+
+
+def test_cx_26_a_return_from_a_syscall_inside_an_interrupt_context_faults(
+        directed: Directed) -> None:
+    states: list = injected(directed, TAIL, blocks = {INTERRUPT_BASE: (RETS_WORD,)},
+                            cntxt = PENDING | CntxtField.IN_SC, csrs = {"retsc": SECOND_BASE})
+
+    assert states[1].pc == INTERRUPT_BASE and states[1].in_sc and states[1].in_ir
+    expect_fault(states, FaultKind.IMPROPER_RETURN, 0b11 | (CsrReg.RETSC << 4),
+                 at = INTERRUPT_BASE)
+
+
+def test_cx_27_writing_extns_leaves_cntxt_and_re_enabling_takes_the_retained_interrupt(
+        directed: Directed) -> None:
+    retained: int = PENDING | CntxtField.IN_SC | CntxtField.RING_SC | flags_ir(SAVED_FLAGS)
+    words: tuple = (
+        csr_write_words(CsrReg.EXTNS, Extn.DYNAMICHW)
+        + csr_write_words(CsrReg.EXTNS, DEFAULT_EXTNS)
+    )
+    states: list = injected(directed, words + TAIL, extns = NO_INTERRUPT, cntxt = retained)
+
+    assert all(state.csrs["cntxt"] == retained for state in states[:len(words) + 1]), \
+        "neither write to EXTNS changes CNTXT, including the CNTXT.PendIr held while disabled"
+    assert landing(states) == len(words), \
+        "and the pending interrupt is taken right after the write which enables the extension"
+
+
+def test_cx_29_an_unreadable_fault_vector_after_an_unreadable_interrupt_vector_halts(
+        directed: Directed) -> None:
+    memmap: MemMap = memmap_with((
+        (INTERRUPT_VECTOR, INTERRUPT_VECTOR + 1, None), (FAULT_VECTOR, FAULT_VECTOR + 1, None)
+    ))
+    states: list = injected(directed, TAIL, memmap = memmap)
+    final: MisaState = states[-1]
+
+    assert final.halted, "the interrupt's vector fault double faults"
+    assert handler_entries(states, INTERRUPT_BASE) == handler_entries(states, HANDLER_BASE) == 0
+    assert final.csrs["fault"] == FAULT_VECTOR
+    assert not final.pend_ir, "and the interrupt was discarded with the failed entry"
+    assert not final.in_ir and final.csrs["retir"] == 0x0000
+
+
+def test_cx_30_a_cntxt_write_which_overflows_keeps_its_value_under_the_fault(
+        directed: Directed) -> None:
+    written: int = CntxtField.RING | CntxtField.EN_IR | flags_ir(WRITTEN_FLAGS)
+    image: bytes = directed_image(
+        (halt_inst(),), vectors = {RESET_VECTOR: wsr_inst(CsrReg.CNTXT, GpReg.RA, GpReg.RB)}
+    )
+    state: MisaState = directed.seed(image, pc = RESET_VECTOR, cntxt = CntxtField.PEND_IR,
+                                     regs = {GpReg.RA: written >> 8, GpReg.RB: written & 0xFF})
+
+    states: list = directed.resume(state, image)
+    entry: MisaState = expect_fault(states, FaultKind.PC_OVERFLOW, at = RESET_VECTOR)
+    kept: int = cntxt_merge(CntxtField.PEND_IR, written, DEFAULT_EXTNS)
+
+    assert entry.csrs["cntxt"] == kept & ~CntxtField.RING, \
+        "the write is kept, and the fault clears the ring bit of the value it wrote"
+    assert landing(states) == 1, \
+        "the EnIr it set lets the pending interrupt preempt the fault handler's first instruction"
+    assert states[2].csrs["retir"] == HANDLER_BASE
+
+
+def test_cx_32_a_cntxt_read_sees_pend_ir_as_of_its_own_boundary(directed: Directed) -> None:
+    words: tuple = (
+        rsr_inst(CsrReg.CNTXT, GpReg.RA, GpReg.RB), rsr_inst(CsrReg.CNTXT, GpReg.RC, GpReg.RD),
+        halt_inst()
+    )
+    states: list = directed.run(directed_image(words), interrupts = (1,))
+    final: MisaState = states[-1]
+
+    assert states[1].pend_ir, "the edge lands during the first read"
+    assert final.gp_regs[GpReg.RB] & CntxtField.PEND_IR == 0, \
+        "which reads CNTXT.PendIr as it stood at its own boundary"
+    assert final.gp_regs[GpReg.RD] & CntxtField.PEND_IR, "and the second read sees it set"
+
+
+def test_cx_32_a_jump_through_cntxt_sees_pend_ir_as_of_its_own_boundary(
+        directed: Directed) -> None:
+    states: list = directed.run(directed_image((jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.CNTXT),)),
+                                interrupts = (1,))
+
+    assert states[1].pend_ir
+    assert states[1].pc == 0x0000, \
+        "the jump went to CNTXT as of its boundary, before the edge set CNTXT.PendIr"
     assert states[-1].halted
 
 

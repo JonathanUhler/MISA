@@ -71,6 +71,8 @@ class PinDriver:
         for pulse in self.pulses:
             if (pulse.boundary == boundary):
                 rise: int = cycle + pulse.after
+                if (boundary is not None):
+                    rise = max(rise, INT_PIN_FIRST)
                 self.windows.append((rise, rise + pulse.cycles))
                 self.fired.append(pulse)
 

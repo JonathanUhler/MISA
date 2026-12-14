@@ -255,15 +255,15 @@ class MisaCore(Component):
             ),
 
             self.privilege_enabled.eq((self.csr_reg_file.extns_data & Extn.PRIVILEGE).any()),
-            self.user_mode.eq(self.privilege_enabled & self.cntxt_bit(CntxtField.RING)),
+            self.user_mode.eq(self.privilege_enabled & self.cntxt_field(CntxtField.RING)),
 
             self.in_syscall.eq(
                 (self.csr_reg_file.extns_data & Extn.SYSCALL).any()
-                & self.cntxt_bit(CntxtField.IN_SC)
+                & self.cntxt_field(CntxtField.IN_SC)
             ),
             self.in_interrupt.eq(
                 (self.csr_reg_file.extns_data & Extn.INTERRUPT).any()
-                & self.cntxt_bit(CntxtField.IN_IR)
+                & self.cntxt_field(CntxtField.IN_IR)
             )
         ]
 
@@ -276,14 +276,36 @@ class MisaCore(Component):
             self.pc_data.eq(self.pc),
             self.boundary_data.eq(self.boundary_passed),
             self.cntxt_data.eq(
-                Cat(self.csr_reg_file.cntxt_data[0:2], self.pend_ir,
-                    self.csr_reg_file.cntxt_data[3:16])
+                self.cntxt_with({CntxtField.PEND_IR: self.pend_ir})
             )
         ]
 
 
-    def cntxt_bit(self, field: CntxtField) -> Value:
-        return self.csr_reg_file.cntxt_data[field.bit_index()]
+    def cntxt_field(self, field: CntxtField) -> Value:
+        return field.slice(self.csr_reg_file.cntxt_data)
+
+
+    def cntxt_with(self, changes: dict) -> Value:
+        pieces: list = []
+        index: int = 0
+        while (index < len(self.csr_reg_file.cntxt_data)):
+            field: CntxtField = next(
+                (changed for changed in changes if (changed.bit_index() == index)), None
+            )
+            if (field is None):
+                pieces.append(self.csr_reg_file.cntxt_data[index])
+                index += 1
+                continue
+
+            replacement: object = changes[field]
+            piece: Value = C(replacement, field.width()) if (isinstance(replacement, int)) \
+                else Value.cast(replacement)
+            if (len(piece) != field.width()):
+                raise ValueError(f"CNTXT.{field.name} is {field.width()} bits wide, but its "
+                                 f"replacement is {len(piece)}")
+            pieces.append(piece)
+            index += field.width()
+        return Cat(*pieces)
 
 
     def elaborate_interrupt_sampling(self, m: Module) -> None:
@@ -301,8 +323,8 @@ class MisaCore(Component):
         m.d.sync += int_sync.eq(Cat(self.interrupt, int_sync[0:2]))
         m.d.comb += [
             self.can_interrupt.eq(
-                interrupt_enabled & self.cntxt_bit(CntxtField.EN_IR)
-                & ~self.cntxt_bit(CntxtField.IN_IR)
+                interrupt_enabled & self.cntxt_field(CntxtField.EN_IR)
+                & ~self.cntxt_field(CntxtField.IN_IR)
             ),
             self.take_interrupt.eq(self.pend_ir & self.can_interrupt)
         ]
@@ -412,9 +434,7 @@ class MisaCore(Component):
         with m.If(self.vector_sel == VectorSelect.FAULT):   
             m.d.comb += [
                 self.csr_reg_file.write_csr_reg.eq(CsrReg.CNTXT),
-                self.csr_reg_file.write_data.eq(
-                    self.csr_reg_file.cntxt_data & (0xFFFF & ~CntxtField.RING)
-                ),
+                self.csr_reg_file.write_data.eq(self.cntxt_with({CntxtField.RING: 0})),
                 self.csr_reg_file.write_enable.eq(1)
             ]
         with m.If(self.access_denied):
@@ -523,7 +543,7 @@ class MisaCore(Component):
         with m.Elif(decoder.is_syscall & (self.in_syscall | self.in_interrupt)):
             self.trap(
                 m, FaultKind.IMPROPER_SYSCALL,
-                Cat(self.cntxt_bit(CntxtField.IN_SC), self.cntxt_bit(CntxtField.IN_IR), C(0, 6))
+                Cat(self.cntxt_field(CntxtField.IN_SC), self.cntxt_field(CntxtField.IN_IR), C(0, 6))
             )
         with m.Elif(is_context_return & (decoder.cmp != CmpFlag.ALWAYS)):
             self.trap(
@@ -533,7 +553,7 @@ class MisaCore(Component):
         with m.Elif(is_bad_context):
             self.trap(
                 m, FaultKind.IMPROPER_RETURN,
-                Cat(self.cntxt_bit(CntxtField.IN_SC), self.cntxt_bit(CntxtField.IN_IR), C(0, 2),
+                Cat(self.cntxt_field(CntxtField.IN_SC), self.cntxt_field(CntxtField.IN_IR), C(0, 2),
                     decoder.csr)
             )
         with m.Else():
@@ -766,11 +786,12 @@ class MisaCore(Component):
     def elaborate_execute_jmp_csr(self, m: Module) -> None:
         m.d.comb += self.csr_reg_file.read_csr_reg.eq(self.decoder_unit.csr)
 
-        cntxt: Value = self.csr_reg_file.cntxt_data
         with m.If(self.decoder_unit.csr == CsrReg.RETSC):
             m.d.comb += [
                 self.csr_reg_file.write_csr_reg.eq(CsrReg.CNTXT),
-                self.csr_reg_file.write_data.eq(Cat(cntxt[14], cntxt[1:15], C(0, 1))),
+                self.csr_reg_file.write_data.eq(self.cntxt_with({
+                    CntxtField.RING: self.cntxt_field(CntxtField.RING_SC), CntxtField.IN_SC: 0
+                })),
                 self.csr_reg_file.write_enable.eq(1)
             ]
             m.d.sync += self.pc.eq(self.csr_reg_file.read_data)
@@ -794,14 +815,13 @@ class MisaCore(Component):
             self.gp_reg_file.write_enable.eq(1),
 
             self.csr_reg_file.write_csr_reg.eq(CsrReg.FLAGS),
-            self.csr_reg_file.write_data.eq(self.csr_reg_file.cntxt_data[8:12]),
+            self.csr_reg_file.write_data.eq(self.cntxt_field(CntxtField.FLAGS_IR)),
             self.csr_reg_file.write_enable.eq(1)
         ]
         m.next = CoreState.EXECUTE_RETIR_LO
 
 
     def elaborate_execute_retir_lo(self, m: Module) -> None:
-        cntxt: Value = self.csr_reg_file.cntxt_data
         m.d.comb += [
             self.csr_reg_file.read_csr_reg.eq(CsrReg.RSCIR),
 
@@ -810,7 +830,9 @@ class MisaCore(Component):
             self.gp_reg_file.write_enable.eq(1),
 
             self.csr_reg_file.write_csr_reg.eq(CsrReg.CNTXT),
-            self.csr_reg_file.write_data.eq(Cat(cntxt[12], cntxt[1:13], C(0, 1), cntxt[14:16])),
+            self.csr_reg_file.write_data.eq(self.cntxt_with({
+                CntxtField.RING: self.cntxt_field(CntxtField.RING_IR), CntxtField.IN_IR: 0
+            })),
             self.csr_reg_file.write_enable.eq(1)
         ]
         m.next = CoreState.FETCH_LO
@@ -866,21 +888,23 @@ class MisaCore(Component):
 
 
     def elaborate_trap_enter(self, m: Module) -> None:
-        cntxt: Value = self.csr_reg_file.cntxt_data
+        ring: Value = self.cntxt_field(CntxtField.RING)
         with m.Switch(self.vector_sel):
             with m.Case(VectorSelect.SYSCALL):
                 m.d.comb += [
                     self.csr_reg_file.write_csr_reg.eq(CsrReg.CNTXT),
-                    self.csr_reg_file.write_data.eq(Cat(C(0, 1), cntxt[1:14], cntxt[0], C(1, 1))),
+                    self.csr_reg_file.write_data.eq(self.cntxt_with({
+                        CntxtField.RING: 0, CntxtField.RING_SC: ring, CntxtField.IN_SC: 1
+                    })),
                     self.csr_reg_file.write_enable.eq(1)
                 ]
             with m.Case(VectorSelect.INTERRUPT):
                 m.d.comb += [
                     self.csr_reg_file.write_csr_reg.eq(CsrReg.CNTXT),
-                    self.csr_reg_file.write_data.eq(
-                        Cat(C(0, 1), cntxt[1:8], self.csr_reg_file.flags_data,
-                            cntxt[0], C(1, 1), cntxt[14:16])
-                    ),
+                    self.csr_reg_file.write_data.eq(self.cntxt_with({
+                        CntxtField.RING: 0, CntxtField.FLAGS_IR: self.csr_reg_file.flags_data,
+                        CntxtField.RING_IR: ring, CntxtField.IN_IR: 1
+                    })),
                     self.csr_reg_file.write_enable.eq(1)
                 ]
         m.d.sync += self.pc.eq(self.inst)

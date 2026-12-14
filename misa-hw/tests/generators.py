@@ -48,8 +48,6 @@ STACK_MIDDLE: int = 0x8000
 STACK_TOP: int = 0xFFFF
 
 ALL_FLAGS: int = 0x000F
-# Whole CNTXT values. Writing one replaces every CNTXT field, so each is for a state with no context
-# to preserve.
 USER_MODE: int = CntxtField.RING
 INTERRUPTS_ENABLED: int = CntxtField.EN_IR
 
@@ -513,6 +511,32 @@ SYSCALL_HANDLER: tuple = (
 )
 INTERRUPT_HANDLER: tuple = (halt_inst(GpReg.R0),)
 
+NESTED_CONTEXT: tuple = (CsrReg.RETIR, CsrReg.RSCIR, CsrReg.CNTXT)
+HANDLER_FILLER: tuple = (1, 3)
+
+
+def push_csr_words(csr: int) -> tuple:
+    return (rsr_inst(csr, GpReg.RSCRATCH0, GpReg.RSCRATCH1),
+            store_inst(GpReg.RSCRATCH1, STACK_PAIR, PUSH_OFFSET),
+            store_inst(GpReg.RSCRATCH0, STACK_PAIR, PUSH_OFFSET))
+
+
+def pop_csr_words(csr: int) -> tuple:
+    return (load_inst(GpReg.RSCRATCH0, STACK_PAIR, POP_OFFSET),
+            load_inst(GpReg.RSCRATCH1, STACK_PAIR, POP_OFFSET),
+            wsr_inst(csr, GpReg.RSCRATCH0, GpReg.RSCRATCH1))
+
+
+def en_ir_words(enable: bool) -> tuple:
+    return (
+        rsr_inst(CsrReg.CNTXT, GpReg.RSCRATCH0, GpReg.RSCRATCH1),
+        set_inst(GpReg.RSCRATCH0, CntxtField.EN_IR if (enable) else 0xFF & ~CntxtField.EN_IR),
+        alu_inst(Op.OR if (enable) else Op.AND, GpReg.RSCRATCH1, GpReg.RSCRATCH1,
+                 GpReg.RSCRATCH0),
+        set_inst(GpReg.RSCRATCH0, 0x00),
+        wsr_inst(CsrReg.CNTXT, GpReg.RSCRATCH0, GpReg.RSCRATCH1)
+    )
+
 SAFE_CSR_WRITES: tuple = (CsrReg.RADDR, CsrReg.FLAGS, CsrReg.CAUSE, CsrReg.FAULT)
 MAX_STACK_DEPTH: int = 8
 SUBROUTINE_LENGTH: int = 4
@@ -520,7 +544,8 @@ STEP_SLACK: int = 64
 
 BASE_WEIGHTS: dict = {
     "alu": 26, "rotate": 4, "set": 12, "load": 9, "store": 9, "push": 5, "pop": 5,
-    "branch": 6, "csr_read": 5, "csr_write": 5, "call": 4, "syscall": 4, "extns": 3, "mpu": 3
+    "branch": 6, "csr_read": 5, "csr_write": 5, "call": 4, "syscall": 4, "extns": 3, "mpu": 3,
+    "mask": 3, "unmask": 3
 }
 PLAIN_KINDS: tuple = ("alu", "rotate", "set", "load", "store", "csr_read")
 FAULT_KINDS: tuple = ("illegal", "overflow", "vector", "unmapped", "denied", "readonly",
@@ -541,9 +566,26 @@ class Knobs:
     call_depth: int = 0
     syscalls: bool = False
     dynamic: bool = False
+    interrupts: int = 0
 
 
     def __post_init__(self) -> None:
+        if (self.interrupts) and (not (self.extns & Extn.INTERRUPT)):
+            raise ValueError(
+                f"the {self.name} profile asks for pin edges with the Interrupt Extension "
+                f"disabled, where every edge is discarded"
+            )
+        if (self.interrupts) and (self.dynamic):
+            raise ValueError(
+                f"the {self.name} profile asks for pin edges in a program which writes EXTNS, "
+                f"where an edge in the same instruction as a write which toggles the Interrupt "
+                f"Extension is latched by one implementation and discarded by the other"
+            )
+        if (self.interrupts) and (not self.stack):
+            raise ValueError(
+                f"the {self.name} profile asks for pin edges with no stack, and its handler "
+                f"saves the context it nests on the stack"
+            )
         if (self.dynamic) and (not (self.extns & Extn.DYNAMICHW)):
             raise ValueError(
                 f"the {self.name} profile asks to write EXTNS with the Dynamic Hardware "
@@ -581,6 +623,8 @@ class Knobs:
             weights["syscall"] = 0
         if (not self.dynamic):
             weights["extns"] = 0
+        if (not self.interrupts) or (self.user_mode):
+            weights["mask"] = weights["unmask"] = 0
         if (not (self.extns & Extn.PRIVILEGE)) or (self.user_mode):
             weights["mpu"] = 0
         if (not self.readable_csrs()):
@@ -650,6 +694,8 @@ class Program:
     subroutines: tuple
     memmap: MemMap
     steps: int
+    handler: tuple = INTERRUPT_HANDLER
+    interrupts: tuple = ()
 
 
     def offsets(self) -> tuple:
@@ -678,7 +724,7 @@ class Program:
             PROGRAM_BASE: self.main_words(),
             HANDLER_BASE: FAULT_HANDLER,
             SYSCALL_BASE: SYSCALL_HANDLER,
-            INTERRUPT_BASE: INTERRUPT_HANDLER
+            INTERRUPT_BASE: self.handler
         }
         for index, words in enumerate(self.subroutines):
             blocks[subroutine_address(index)] = words
@@ -766,6 +812,8 @@ class _Weighted:
             return Item(kind, call_words(subroutine_address(
                 self.random.randrange(self.knobs.call_depth)
             )))
+        if (kind in ("mask", "unmask")):
+            return Item(kind, en_ir_words(kind == "unmask"))
         if (kind == "branch"):
             target: int = self.random.randrange(index + 1, length + 1)
             jump: int = self.random.choice((jal_inst, jmp_inst))(
@@ -826,11 +874,32 @@ class _Weighted:
         words += [set_inst(GpReg.RZ, (DATA_BASE >> 8) & 0xFF),
                   set_inst(GpReg.RT, DATA_BASE & 0xFF)]
         words += [set_inst(register, self.byte()) for register in SEEDED_REGISTERS]
+        enabled: int = INTERRUPTS_ENABLED if (self.knobs.interrupts) else 0
         if (self.knobs.user_mode):
             for region in USER_REGIONS:
                 words += csr_write_words(CsrReg.MPUCF, region)
-            words += csr_write_words(CsrReg.CNTXT, USER_MODE)
+            words += csr_write_words(CsrReg.CNTXT, USER_MODE | enabled)
+        elif (enabled):
+            words += csr_write_words(CsrReg.CNTXT, enabled)
         return tuple(words)
+
+
+    def handler(self) -> tuple:
+        words: list = []
+        for csr in NESTED_CONTEXT:
+            words += push_csr_words(csr)
+        words += csr_write_words(CsrReg.CNTXT, INTERRUPTS_ENABLED)
+        for _ in range(self.random.randint(*HANDLER_FILLER)):
+            words.append(alu_inst(self.random.choice(PAIR_ALU_OPS),
+                                  self.random.choice((GpReg.RSCRATCH0, GpReg.RSCRATCH1)),
+                                  GpReg.RSCRATCH0, GpReg.RSCRATCH1))
+        for csr in reversed(NESTED_CONTEXT):
+            words += pop_csr_words(csr)
+        return tuple(words) + (jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RETIR),)
+
+
+    def schedule(self, span: int) -> tuple:
+        return tuple(sorted(self.random.sample(range(span), min(self.knobs.interrupts, span))))
 
 
     def subroutines(self) -> tuple:
@@ -866,7 +935,11 @@ def weighted_program(knobs: Knobs, seed: int) -> Program:
         memmap = knobs.memmap(),
         steps = 0
     )
-    return replace(program, steps = 2 * program.length() + STEP_SLACK)
+    if (knobs.interrupts):
+        program = replace(program, handler = builder.handler())
+        program = replace(program, interrupts = builder.schedule(len(program.main_words())))
+    taken: int = len(program.interrupts) * (len(program.handler) + 1)
+    return replace(program, steps = 2 * program.length() + taken + STEP_SLACK)
 
 
 PROFILES: tuple = (
@@ -885,5 +958,7 @@ PROFILES: tuple = (
     Knobs("narrow", "the smallest processor: no extension but Dynamic Hardware",
           extns = Extn.DYNAMICHW),
     Knobs("dynamic", "a program which turns its own extensions off as it runs",
-          call_depth = 1, syscalls = True, dynamic = True)
+          call_depth = 1, syscalls = True, dynamic = True),
+    Knobs("interrupts", "pin edges into a program which masks and unmasks them, under a handler "
+          "which rewrites its context and lets interrupts nest", interrupts = 6)
 )

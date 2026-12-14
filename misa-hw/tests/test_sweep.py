@@ -28,7 +28,7 @@ REPRESENTATIVE_MINIMUM: int = 1000
 REPRESENTATIVE_MAXIMUM: int = 3000
 
 EXTNS_VALUES: tuple = tuple(range(1 << 4))
-EXTNS_CROSS_SEED: Seed = SEEDS[1]
+EXTNS_CROSS_SEEDS: tuple = (SEEDS[1], SEEDS[4])
 
 label: object = seed_label
 
@@ -158,12 +158,14 @@ def test_every_encoding_matches_the_oracle(target: Target, spec: SpecDriver, see
 @mark.exhaustive
 @mark.slow
 @mark.parametrize("extns", EXTNS_VALUES, ids = label)
+@mark.parametrize("seed", EXTNS_CROSS_SEEDS, ids = label)
 def test_representative_encodings_match_under_every_extension_set(target: Target,
                                                                   spec: SpecDriver,
                                                                   seeds: object,
                                                                   latency: MemoryLatency,
+                                                                  seed: Seed,
                                                                   extns: int) -> None:
-    program, entry = seeds(EXTNS_CROSS_SEED, extns)
+    program, entry = seeds(seed, extns)
     tested: int = sweep_encodings(target, spec, program, entry, extns, REPRESENTATIVE, latency)
     assert tested == len(REPRESENTATIVE)
 

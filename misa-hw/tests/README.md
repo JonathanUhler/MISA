@@ -108,6 +108,7 @@ The configuration values are:
 - Whether a function body uses the stack, and how many nested calls are performed
 - Whether a function makes a system call
 - Whether a function writes `EXTNS`
+- How many interrupt pin edges are driven into the program
 
 The profiles are:
 
@@ -122,3 +123,4 @@ The profiles are:
 | `syscalls` | System calls returning through `RETSC`. |
 | `narrow` | Only Dynamic Hardware enabled at reset. |
 | `dynamic` | Disabled extensions at runtime. |
+| `interrupts` | Six interrupt triggers during a program which masks and unmasks `CNTXT.EnIr`, under a handler which saves its context on the stack, unmasks so that interrupts nest, and rewrites `RETIR`, `RSCIR` and `CNTXT` before it returns. |

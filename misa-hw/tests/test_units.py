@@ -14,7 +14,7 @@ from memory import CAPS_RWX
 from programs import mpu_pages, mpu_region
 from state import (
     CSR_REG_NAMES, CSR_WRITE_MASKS, GP_REG_NAMES, MPU_REGION_COUNT, RESERVED_CSRS,
-    USER_READABLE_CSRS, USER_WRITABLE_CSRS, csr_available
+    USER_READABLE_CSRS, USER_WRITABLE_CSRS, cntxt_merge, csr_available
 )
 from target import PackedView
 
@@ -485,22 +485,6 @@ def test_csr_taps_follow_their_registers() -> None:
     clocked(unit, process)
 
 
-def cntxt_write_mask_model(extns: int) -> int:
-    syscall: bool = bool(extns & Extn.SYSCALL)
-    privilege: bool = bool(extns & Extn.PRIVILEGE)
-    interrupt: bool = bool(extns & Extn.INTERRUPT)
-    fields: tuple = (
-        (CntxtField.RING, privilege),
-        (CntxtField.EN_IR, interrupt),
-        (CntxtField.FLAGS_IR, interrupt),
-        (CntxtField.RING_IR, interrupt and privilege),
-        (CntxtField.IN_IR, interrupt),
-        (CntxtField.RING_SC, syscall and privilege),
-        (CntxtField.IN_SC, syscall)
-    )
-    return sum(field for field, enabled in fields if (enabled))
-
-
 CNTXT_PATTERNS: tuple = (0x0000, 0xFFFF, 0x5A5A, 0xA5A5, 0x0F0F, 0xF0F0)
 
 
@@ -523,8 +507,7 @@ def test_cntxt_write_follows_the_enabled_extensions() -> None:
                         await ctx.tick()
                         ctx.set(unit.write_enable, 0)
 
-                        mask: int = cntxt_write_mask_model(extns)
-                        stored = (stored & ~mask) | (value & mask)
+                        stored = cntxt_merge(stored, value, extns)
                         expected: int = stored | (CntxtField.PEND_IR if (pend_ir) else 0)
                         assert ctx.get(unit.cntxt_data) == expected, (
                             f"extns={extns:#x}: a write of {value:#06x} left CNTXT at "

@@ -95,6 +95,29 @@ def csr_available(csr: int, extns: int) -> bool:
     return (required == 0) or bool(extns & required)
 
 
+CNTXT_FIELD_EXTENSIONS: dict = {
+    CntxtField.RING: (Extn.PRIVILEGE,),
+    CntxtField.EN_IR: (Extn.INTERRUPT,),
+    CntxtField.FLAGS_IR: (Extn.INTERRUPT,),
+    CntxtField.RING_IR: (Extn.INTERRUPT, Extn.PRIVILEGE),
+    CntxtField.IN_IR: (Extn.INTERRUPT,),
+    CntxtField.RING_SC: (Extn.SYSCALL, Extn.PRIVILEGE),
+    CntxtField.IN_SC: (Extn.SYSCALL,)
+}
+
+
+def cntxt_write_mask(extns: int) -> int:
+    return sum(
+        field for field, required in CNTXT_FIELD_EXTENSIONS.items()
+        if (all(extns & extension for extension in required))
+    )
+
+
+def cntxt_merge(old: int, value: int, extns: int) -> int:
+    mask: int = cntxt_write_mask(extns)
+    return (old & ~mask) | (value & mask)
+
+
 def mpu_window_index(region: int) -> int:
     return (region >> MPU_INDEX_SHIFT) & (MPU_REGION_COUNT - 1)
 

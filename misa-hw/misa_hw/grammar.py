@@ -78,6 +78,14 @@ class CntxtField(IntEnum, shape = 16):
         return (self & -self).bit_length() - 1
 
 
+    def width(self) -> int:
+        return (self >> self.bit_index()).bit_length()
+
+
+    def slice(self, cntxt: Value) -> Value:
+        return cntxt[self.bit_index():self.bit_index() + self.width()]
+
+
 CNTXT_IMPLEMENTED: int = 0xFF07
 
 
