@@ -48,11 +48,8 @@ class CoreState(StrEnum):
     EXECUTE_HALT     = "EXECUTE_HALT"
     HALTED           = "HALTED"
 
-    TRAP_CAUSE      = "TRAP_CAUSE"
-    TRAP_LINK       = "TRAP_LINK"
-    TRAP_ENTER      = "TRAP_ENTER"
-    TRAP_HALT_CAUSE = "TRAP_HALT_CAUSE"
-    TRAP_HALT_FAULT = "TRAP_HALT_FAULT"
+    TRAP_LINK  = "TRAP_LINK"
+    TRAP_ENTER = "TRAP_ENTER"
 
 
 CORE_STATE_CODES: dict = {
@@ -77,11 +74,8 @@ CORE_STATE_CODES: dict = {
     CoreState.EXECUTE_RETIR_LO: 18,
     CoreState.EXECUTE_HALT:     19,
     CoreState.HALTED:           20,
-    CoreState.TRAP_CAUSE:       21,
-    CoreState.TRAP_LINK:        22,
-    CoreState.TRAP_ENTER:       23,
-    CoreState.TRAP_HALT_CAUSE:  24,
-    CoreState.TRAP_HALT_FAULT:  25
+    CoreState.TRAP_LINK:        21,
+    CoreState.TRAP_ENTER:       22
 }
 
 CORE_STATE_BITS: int = (len(CORE_STATE_CODES) - 1).bit_length()
@@ -147,11 +141,8 @@ class MisaCore(Component):
             (CoreState.EXECUTE_RETIR_LO, self.elaborate_execute_retir_lo),
             (CoreState.EXECUTE_HALT,     self.elaborate_execute_halt),
             (CoreState.HALTED,           self.elaborate_halted),
-            (CoreState.TRAP_CAUSE,       self.elaborate_trap_cause),
             (CoreState.TRAP_LINK,        self.elaborate_trap_link),
-            (CoreState.TRAP_ENTER,       self.elaborate_trap_enter),
-            (CoreState.TRAP_HALT_CAUSE,  self.elaborate_trap_halt_cause),
-            (CoreState.TRAP_HALT_FAULT,  self.elaborate_trap_halt_fault)
+            (CoreState.TRAP_ENTER,       self.elaborate_trap_enter)
         ]
 
         with m.FSM(init = self.init_state) as fsm:
@@ -190,10 +181,10 @@ class MisaCore(Component):
         self.pend_ir: Signal = Signal(1, init = bool(init.special.cntxt & CntxtField.PEND_IR))
 
         # Intermediate values (for states in the FSM to store persistent data)
-        self.cause: Signal = Signal(16)
-        self.fault_loc: Signal = Signal(16)
         self.vector_sel: Signal = Signal(VectorSelect, init = VectorSelect.RESET)
         self.data_buf: Signal = Signal(8)
+        self.addr_buf: Signal = Signal(16)
+        self.addr_fault_buf: Signal = Signal(1)
         self.fetch_busy: Signal = Signal(1)
 
         # Submodule wiring
@@ -222,7 +213,6 @@ class MisaCore(Component):
         self.eff_addr: Signal = Signal(16)
         self.eff_carry: Signal = Signal(1)
         self.addr_fault: Signal = Signal(1)
-        self.store_addr: Signal = Signal(16)
         self.privilege_enabled: Signal = Signal(1)
         self.user_mode: Signal = Signal(1)
         self.in_syscall: Signal = Signal(1)
@@ -244,15 +234,11 @@ class MisaCore(Component):
             self.stack_variant.eq(self.decoder_unit.n2 == GpReg.RSCRATCH1),
 
             eff_sum.eq(
-                Mux(self.stack_variant, self.csr_reg_file.read_data, self.base) + self.imm_sext
+                Mux(self.stack_variant, self.csr_reg_file.saddr_data, self.base) + self.imm_sext
             ),
             self.eff_addr.eq(eff_sum[0:16]),
             self.eff_carry.eq(eff_sum[16]),
             self.addr_fault.eq(self.eff_carry ^ self.imm_sext[15]),
-
-            self.store_addr.eq(
-                Mux(self.stack_variant, self.csr_reg_file.read_data, self.eff_addr)
-            ),
 
             self.privilege_enabled.eq((self.csr_reg_file.extns_data & Extn.PRIVILEGE).any()),
             self.user_mode.eq(self.privilege_enabled & self.cntxt_field(CntxtField.RING)),
@@ -405,24 +391,30 @@ class MisaCore(Component):
 
 
     def trap_value(self, m: Module, cause: Value, loc: Value) -> None:
-        m.d.sync += [
-            self.cause.eq(cause),
-            self.fault_loc.eq(loc),
-            self.vector_sel.eq(VectorSelect.FAULT)
+        self.record_trap(m, cause, loc)
+        m.d.sync += self.vector_sel.eq(VectorSelect.FAULT)
+        m.next = CoreState.VECTOR_LO
+
+
+    def record_trap(self, m: Module, cause: Value, loc: Value = None) -> None:
+        m.d.comb += [
+            self.csr_reg_file.trap_cause_data.eq(cause),
+            self.csr_reg_file.trap_cause_enable.eq(1)
         ]
-        m.next = CoreState.TRAP_CAUSE
+        if (loc is not None):
+            m.d.comb += [
+                self.csr_reg_file.trap_fault_data.eq(loc),
+                self.csr_reg_file.trap_fault_enable.eq(1)
+            ]
 
 
     def vector_fault(self, m: Module) -> None:
-        m.d.sync += [
-            self.cause.eq(self.access_cause),
-            self.fault_loc.eq(self.vector_addr(0))
-        ]
+        self.record_trap(m, self.access_cause, self.vector_addr(0))
         with m.If(self.vector_sel == VectorSelect.FAULT):
-            m.next = CoreState.TRAP_HALT_CAUSE
+            m.next = CoreState.HALTED
         with m.Else():
             m.d.sync += self.vector_sel.eq(VectorSelect.FAULT)
-            m.next = CoreState.TRAP_CAUSE
+            m.next = CoreState.VECTOR_LO
 
 
     def elaborate_vector_lo(self, m: Module) -> None:
@@ -534,7 +526,11 @@ class MisaCore(Component):
             ((decoder.csr == CsrReg.RETIR) & ~self.in_interrupt)
         )
 
-        m.d.comb += self.gp_reg_file.read_gp_reg_a.eq(decoder.n1)
+        m.d.comb += [
+            self.gp_reg_file.read_gp_reg_a.eq(Mux(decoder.op == Op.HALT, decoder.n1, decoder.n2)),
+            self.gp_reg_file.read_gp_reg_b.eq(decoder.n2 + 1)
+        ]
+        m.d.sync += [self.addr_buf.eq(self.eff_addr), self.addr_fault_buf.eq(self.addr_fault)]
 
         with m.If(decoder.is_illegal):
             self.trap(m, FaultKind.ILLEGAL, C(0x00, 8))
@@ -585,13 +581,11 @@ class MisaCore(Component):
                     with m.If(decoder.is_syscall & self.pc_carry):
                         self.trap(m, FaultKind.ADDR_OVERFLOW, C(OverflowKind.LINK, 8))
                     with m.Elif(decoder.is_syscall):
-                        m.d.sync += [
-                            self.cause.eq(self.cause_value(
-                                FaultKind.HALT, self.gp_reg_file.read_data_a
-                            )),
-                            self.vector_sel.eq(VectorSelect.SYSCALL)
-                        ]
-                        m.next = CoreState.TRAP_CAUSE
+                        self.record_trap(
+                            m, self.cause_value(FaultKind.HALT, self.gp_reg_file.read_data_a)
+                        )
+                        m.d.sync += self.vector_sel.eq(VectorSelect.SYSCALL)
+                        m.next = CoreState.VECTOR_LO
                     with m.Else():
                         m.next = CoreState.EXECUTE_HALT
 
@@ -625,13 +619,10 @@ class MisaCore(Component):
 
     def elaborate_execute_ld(self, m: Module) -> None:
         m.d.comb += [
-            self.gp_reg_file.read_gp_reg_a.eq(self.decoder_unit.n2),
-            self.gp_reg_file.read_gp_reg_b.eq(self.decoder_unit.n2 + 1),
-
-            self.mem_addr.eq(self.eff_addr),
+            self.mem_addr.eq(self.addr_buf),
             self.access_kind.eq(AccessKind.READ)
         ]
-        with m.If(self.addr_fault):
+        with m.If(self.addr_fault_buf):
             self.trap(m, FaultKind.ADDR_OVERFLOW, C(OverflowKind.READ, 8))
         with m.Elif(self.access_denied):
             self.trap_value(m, self.access_cause, self.pc)
@@ -648,12 +639,10 @@ class MisaCore(Component):
 
     def elaborate_execute_ld_stk(self, m: Module) -> None:
         m.d.comb += [
-            self.csr_reg_file.read_csr_reg.eq(CsrReg.SADDR),
-
-            self.mem_addr.eq(self.eff_addr),
+            self.mem_addr.eq(self.addr_buf),
             self.access_kind.eq(AccessKind.READ)
         ]
-        with m.If(self.addr_fault):
+        with m.If(self.addr_fault_buf):
             self.trap(m, FaultKind.ADDR_OVERFLOW, C(OverflowKind.SADDR, 8))
         with m.Elif(self.access_denied):
             self.trap_value(m, self.access_cause, self.pc)
@@ -662,7 +651,7 @@ class MisaCore(Component):
                 self.mem_request.eq(1),
 
                 self.csr_reg_file.write_csr_reg.eq(CsrReg.SADDR),
-                self.csr_reg_file.write_data.eq(self.eff_addr),
+                self.csr_reg_file.write_data.eq(self.addr_buf),
                 self.csr_reg_file.write_enable.eq(self.mem_ready)
             ]
             with m.If(self.mem_ready):
@@ -682,13 +671,10 @@ class MisaCore(Component):
 
     def elaborate_execute_st(self, m: Module) -> None:
         m.d.comb += [
-            self.gp_reg_file.read_gp_reg_a.eq(self.decoder_unit.n2),
-            self.gp_reg_file.read_gp_reg_b.eq(self.decoder_unit.n2 + 1),
-
-            self.mem_addr.eq(self.store_addr),
+            self.mem_addr.eq(self.addr_buf),
             self.access_kind.eq(AccessKind.WRITE)
         ]
-        with m.If(self.addr_fault):
+        with m.If(self.addr_fault_buf):
             self.trap(m, FaultKind.ADDR_OVERFLOW, C(OverflowKind.WRITE, 8))
         with m.Elif(self.access_denied):
             self.trap_value(m, self.access_cause, self.pc)
@@ -704,13 +690,12 @@ class MisaCore(Component):
 
     def elaborate_execute_st_stk(self, m: Module) -> None:
         m.d.comb += [
-            self.csr_reg_file.read_csr_reg.eq(CsrReg.SADDR),
             self.gp_reg_file.read_gp_reg_a.eq(self.decoder_unit.n1),
 
-            self.mem_addr.eq(self.store_addr),
+            self.mem_addr.eq(self.csr_reg_file.saddr_data),
             self.access_kind.eq(AccessKind.WRITE)
         ]
-        with m.If(self.addr_fault):
+        with m.If(self.addr_fault_buf):
             self.trap(m, FaultKind.ADDR_OVERFLOW, C(OverflowKind.SADDR, 8))
         with m.Elif(self.access_denied):
             self.trap_value(m, self.access_cause, self.pc)
@@ -721,7 +706,7 @@ class MisaCore(Component):
                 self.mem_request.eq(1),
 
                 self.csr_reg_file.write_csr_reg.eq(CsrReg.SADDR),
-                self.csr_reg_file.write_data.eq(self.eff_addr),
+                self.csr_reg_file.write_data.eq(self.addr_buf),
                 self.csr_reg_file.write_enable.eq(self.mem_ready)
             ]
             with m.If(self.mem_ready):
@@ -855,23 +840,8 @@ class MisaCore(Component):
         m.next = CoreState.HALTED
 
 
-    def elaborate_trap_cause(self, m: Module) -> None:
-        m.d.comb += [
-            self.csr_reg_file.write_csr_reg.eq(CsrReg.CAUSE),
-            self.csr_reg_file.write_data.eq(self.cause),
-            self.csr_reg_file.write_enable.eq(1)
-        ]
-        m.next = CoreState.VECTOR_LO
-
-
     def elaborate_trap_link(self, m: Module) -> None:
         with m.Switch(self.vector_sel):
-            with m.Case(VectorSelect.FAULT):
-                m.d.comb += [
-                    self.csr_reg_file.write_csr_reg.eq(CsrReg.FAULT),
-                    self.csr_reg_file.write_data.eq(self.fault_loc),
-                    self.csr_reg_file.write_enable.eq(1)
-                ]
             with m.Case(VectorSelect.SYSCALL):
                 m.d.comb += [
                     self.csr_reg_file.write_csr_reg.eq(CsrReg.RETSC),
@@ -909,21 +879,3 @@ class MisaCore(Component):
                 ]
         m.d.sync += self.pc.eq(self.inst)
         m.next = CoreState.FETCH_LO
-
-
-    def elaborate_trap_halt_cause(self, m: Module) -> None:
-        m.d.comb += [
-            self.csr_reg_file.write_csr_reg.eq(CsrReg.CAUSE),
-            self.csr_reg_file.write_data.eq(self.cause),
-            self.csr_reg_file.write_enable.eq(1)
-        ]
-        m.next = CoreState.TRAP_HALT_FAULT
-
-
-    def elaborate_trap_halt_fault(self, m: Module) -> None:
-        m.d.comb += [
-            self.csr_reg_file.write_csr_reg.eq(CsrReg.FAULT),
-            self.csr_reg_file.write_data.eq(self.fault_loc),
-            self.csr_reg_file.write_enable.eq(1)
-        ]
-        m.next = CoreState.HALTED

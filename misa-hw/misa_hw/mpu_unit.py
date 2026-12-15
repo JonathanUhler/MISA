@@ -1,7 +1,11 @@
-from amaranth import Array, Module, Signal, Value
+from amaranth import Array, C, Cat, Module, Signal, Value
 from amaranth.lib.wiring import Component, In, Out
 
+from .grammar import MpucfField
 from .init import MpuInit
+
+
+REGION_BITS: int = 0xFFFF ^ MpucfField.INDEX
 
 
 class MpuUnit(Component):
@@ -17,32 +21,37 @@ class MpuUnit(Component):
     def __init__(self, init_data: MpuInit = None):
         init_data = init_data or MpuInit()
         self.regions: Array = Array([
-            Signal(16, init = region) for region in init_data.regions
+            Signal(16, init = region & REGION_BITS) for region in init_data.regions
         ])
         self.index: Signal = Signal(2, init = init_data.index)
         super().__init__()
 
 
     def contains(self, region: Value) -> Value:
-        size: Value = region[5:8]
-        base: Value = region[8:16]
-        return (self.query_addr[8:16] >> size) == (base >> size)
+        compared: Value = (C(0xFF, 8) << MpucfField.SIZE.slice(region))[0:8]
+        differing: Value = self.query_addr[8:16] ^ MpucfField.BASE.slice(region)
+        return (differing & compared) == 0
 
 
     def elaborate(self, platform: object) -> Module:
         m: Module = Module()
 
-        m.d.comb += self.read_data.eq(self.regions[self.index])
+        selected: Value = self.regions[self.index]
+        m.d.comb += self.read_data.eq(Cat(
+            MpucfField.CAPS.slice(selected), self.index,
+            MpucfField.SIZE.slice(selected), MpucfField.BASE.slice(selected)
+        ))
 
         m.d.comb += self.query_caps.eq(0b000)
         for index in reversed(range(len(self.regions))):
             with m.If(self.contains(self.regions[index])):
-                m.d.comb += self.query_caps.eq(self.regions[index][0:3])
+                m.d.comb += self.query_caps.eq(MpucfField.CAPS.slice(self.regions[index]))
 
+        written: Value = MpucfField.INDEX.slice(self.write_data)
         with m.If(self.write_enable):
             m.d.sync += [
-                self.regions[self.write_data[3:5]].eq(self.write_data),
-                self.index.eq(self.write_data[3:5])
+                self.regions[written].eq(self.write_data & REGION_BITS),
+                self.index.eq(written)
             ]
 
         return m

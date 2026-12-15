@@ -63,7 +63,21 @@ class CsrReg(IntEnum, shape = 4):
     CNTXT = 0b1111
 
 
-class CntxtField(IntEnum, shape = 16):
+class FieldMask:
+
+    def bit_index(self) -> int:
+        return (self & -self).bit_length() - 1
+
+
+    def width(self) -> int:
+        return (self >> self.bit_index()).bit_length()
+
+
+    def slice(self, word: Value) -> Value:
+        return word[self.bit_index():self.bit_index() + self.width()]
+
+
+class CntxtField(FieldMask, IntEnum, shape = 16):
     RING     = 0x0001
     EN_IR    = 0x0002
     PEND_IR  = 0x0004
@@ -74,19 +88,15 @@ class CntxtField(IntEnum, shape = 16):
     IN_SC    = 0x8000
 
 
-    def bit_index(self) -> int:
-        return (self & -self).bit_length() - 1
-
-
-    def width(self) -> int:
-        return (self >> self.bit_index()).bit_length()
-
-
-    def slice(self, cntxt: Value) -> Value:
-        return cntxt[self.bit_index():self.bit_index() + self.width()]
+class MpucfField(FieldMask, IntEnum, shape = 16):
+    CAPS  = 0x0007
+    INDEX = 0x0018
+    SIZE  = 0x00E0
+    BASE  = 0xFF00
 
 
 CNTXT_IMPLEMENTED: int = 0xFF07
+CAUSE_IMPLEMENTED: int = 0xFF3F
 
 
 class Extn(IntEnum, shape = 4):

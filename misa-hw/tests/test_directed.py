@@ -35,7 +35,7 @@ from target import RunResult
 pytestmark: MarkDecorator = mark.subset
 
 CATALOGUE: dict = {
-    "DEC": 10, "ALU": 8, "MEM": 13, "FLT": 13, "VEC": 8,
+    "DEC": 10, "ALU": 8, "MEM": 13, "FLT": 14, "VEC": 8,
     "CSR": 7, "SC": 11, "INT": 11, "PRV": 15, "DHW": 5, "RST": 5, "CX": 32
 }
 
@@ -918,6 +918,19 @@ def test_flt_13_a_fault_inside_an_interrupt_context_stays_in_it(directed: Direct
     )
 
 
+@mark.parametrize("csr", [CsrReg.CAUSE, CsrReg.FAULT], ids = lambda csr: csr.name.lower())
+def test_flt_14_a_sequential_overflow_records_over_what_the_instruction_wrote(
+        directed: Directed, csr: CsrReg) -> None:
+    image: bytes = directed_image(
+        (halt_inst(),), vectors = {RESET_VECTOR: wsr_inst(csr, GpReg.RA, GpReg.RB)}
+    )
+    state: MisaState = directed.seed(image, pc = RESET_VECTOR,
+                                     regs = {GpReg.RA: 0x12, GpReg.RB: 0x34})
+
+    states: list = directed.resume(state, image, steps = 1)
+    expect_fault(states, FaultKind.PC_OVERFLOW, at = RESET_VECTOR)
+
+
 CAUSE_UNMAPPED_READ: int = cause_word(FaultKind.UNMAPPED_ADDRESS, AccessKind.READ)
 CAUSE_INVALID_READ: int = cause_word(FaultKind.INVALID_ACCESS, AccessKind.READ)
 
@@ -926,10 +939,13 @@ VECTOR_READS: tuple = (
     ("w", None, FaultKind.INVALID_ACCESS, "unreadable-low")
 )
 
+VECTOR_HOLES: tuple = ((0, "whole"), (1, "high-byte"))
 
+
+@mark.parametrize("first, hole", VECTOR_HOLES, ids = label)
 def test_vec_01_an_unreadable_reset_vector_starts_in_the_fault_handler(
-        directed: Directed) -> None:
-    memmap: MemMap = memmap_hole(RESET_VECTOR, TOP_WORD)
+        directed: Directed, first: int, hole: str) -> None:
+    memmap: MemMap = memmap_hole(RESET_VECTOR + first, TOP_WORD)
     states: list = directed.run(directed_image((halt_inst(),)), memmap)
 
     assert states[0].pc == HANDLER_BASE, \
@@ -957,11 +973,13 @@ def test_vec_02_an_unreadable_fault_vector_at_reset_halts_without_executing(
 VEC_03_MODES: tuple = (((), "machine-mode"), (USER_MODE_WORDS, "user-mode"))
 
 
+@mark.parametrize("first, hole", VECTOR_HOLES, ids = label)
 @mark.parametrize("prologue, name", VEC_03_MODES, ids = label)
 def test_vec_03_an_unreadable_fault_vector_loses_the_original_cause(directed: Directed,
-                                                                    prologue: tuple,
-                                                                    name: str) -> None:
-    memmap: MemMap = memmap_hole(FAULT_VECTOR, FAULT_VECTOR + 1)
+                                                                    prologue: tuple, name: str,
+                                                                    first: int,
+                                                                    hole: str) -> None:
+    memmap: MemMap = memmap_hole(FAULT_VECTOR + first, FAULT_VECTOR + 1)
     states: list = directed.run(directed_image(prologue + (ILLEGAL_WORD,)), memmap)
 
     assert len(states) == len(prologue) + 2, \
@@ -979,8 +997,10 @@ def test_vec_03_an_unreadable_fault_vector_loses_the_original_cause(directed: Di
     )
 
 
-def test_vec_04_an_unreadable_syscall_vector_discards_the_entry(directed: Directed) -> None:
-    memmap: MemMap = memmap_hole(SYSCALL_VECTOR, SYSCALL_VECTOR + 1)
+@mark.parametrize("first, hole", VECTOR_HOLES, ids = label)
+def test_vec_04_an_unreadable_syscall_vector_discards_the_entry(directed: Directed, first: int,
+                                                                hole: str) -> None:
+    memmap: MemMap = memmap_hole(SYSCALL_VECTOR + first, SYSCALL_VECTOR + 1)
     words: tuple = (set_inst(GpReg.RA, 0x42), syscall_inst(GpReg.RA), halt_inst())
     states: list = directed.run(directed_image(words), memmap)
     entry: MisaState = expect_fault(states, FaultKind.UNMAPPED_ADDRESS, AccessKind.READ,

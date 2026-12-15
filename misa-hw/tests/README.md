@@ -39,7 +39,7 @@ The following pytest markers are also available:
 
 | Module | Purpose |
 |-------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `test_harness.py` | Tests the testbench itself (state file serdes, state record replay, the memory BFM, instruction boundary detection, etc).  |
+| `test_harness.py` | Tests the testbench itself (state file serdes, state record replay, the memory BFM, the QSPI Pmod model, instruction boundary detection, etc).  |
 | `test_units.py` | `AluUnit`, `CmpUnit`, `DecoderUnit`, `GpRegFile`, `CsrRegFile` and `MpuUnit` individual tests. `--exhaustive` covers every ALU operand pair and every instruction word against every `EXTNS` value. |
 | `test_sweep.py` | Executes one instruction from a known state and compares the whole architectural state, for every one of the 65536 instruction words. |
 | `test_directed.py` | A set of directed tests that verify conformance for behavior in the ISA manual (decode legality, flags, addressing, fault precedence, vector reads, special registers, and each extension). |
@@ -48,6 +48,8 @@ The following pytest markers are also available:
 | `test_random.py` | Fills memory with random bytes and a valid vector table. |
 | `test_weighted.py` | Generates structured random programs from a set of profiles, each with a valid prologue, body, and epilogue. |
 | `test_interrupts.py` | Tests the interrupt pin edge detection, the `CNTXT.PendIr` latching, interrupt masking, and the interrupt entry and return. |
+| `test_qspi.py` | Tests `QspiController` alone with the QSPI Pmod model. Tests reads, writes, bursts, page boundaries, tCEM, the byte prefetch buffer, chip selects, and handing the bus to the host and back. Every cycle also checks that `mem_ready` never answers a request in the cycle it is raised. |
+| `test_top.py` | Runs `TtUmMisa` with the QSPI Pmod model. Tests bringup programs, the interrupt pin, the Pmod pinout, the diagnostic views, the bus handover, and resets in the middle of a transaction and at a sweep of cycles. After each reset the program is checked against `misa-spec`, and the pins against a run from power-up with the same memory. |
 
 ### `test_units` Reference Model
 
@@ -124,3 +126,16 @@ The profiles are:
 | `narrow` | Only Dynamic Hardware enabled at reset. |
 | `dynamic` | Disabled extensions at runtime. |
 | `interrupts` | Six interrupt triggers during a program which masks and unmasks `CNTXT.EnIr`, under a handler which saves its context on the stack, unmasks so that interrupts nest, and rewrites `RETIR`, `RSCIR` and `CNTXT` before it returns. |
+
+### QSPI Pmod Model
+
+Except for `test_qspi.py` and `test_top.py`, the test campaigns that run programs test `MisaCore`
+directly against a memory bus functional model, and do not use the `QspiController` module or
+`TtUmMisa` top module. The two test campaigns that do target those modules use the Tiny Tapeout QSPI
+Pmod model in `pmod.py`, which is a cycle-level model of the one W25Q128JVSIM flash chip and two
+APS6404L-3SQR PSRAM chips.
+
+The model skips some low-level hardware details, like the setup process required to initialize the
+memory chips and put them in quad/burst mode. It assumes that setup has been done, including the
+flash's Set Read Parameters (`C0h`) command, which changes its QPI Fast Read from the default 2 dummy
+clocks to the 4 wait cycles that the controller uses. Nanosecond-level timing is also not modelled.

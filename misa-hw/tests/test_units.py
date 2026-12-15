@@ -1,5 +1,6 @@
 from amaranth import Module
 from amaranth.sim import Simulator
+from pytest import mark
 
 from misa_hw.alu_unit import AluUnit
 from misa_hw.cmp_unit import CmpUnit
@@ -8,7 +9,7 @@ from misa_hw.decoder_unit import DecoderUnit
 from misa_hw.gp_reg_file import GpRegFile
 from misa_hw.grammar import AluOp, CmpFlag, CntxtField, CsrReg, Extn, GpReg, Op
 from misa_hw.init import CsrRegInit, GpRegInit, MpuInit
-from misa_hw.mpu_unit import MpuUnit
+from misa_hw.mpu_unit import REGION_BITS, MpuUnit
 
 from memory import CAPS_RWX
 from programs import mpu_pages, mpu_region
@@ -534,6 +535,46 @@ def test_cause_write_drops_its_reserved_bits() -> None:
     clocked(unit, process)
 
 
+@mark.parametrize("csr", [CsrReg.CAUSE, CsrReg.FAULT], ids = lambda csr: csr.name)
+def test_a_trap_write_wins_over_the_write_port(csr: CsrReg) -> None:
+    unit: CsrRegFile = CsrRegFile()
+
+    async def process(ctx: object) -> None:
+        ctx.set(unit.write_csr_reg, csr)
+        ctx.set(unit.write_data, 0x1111)
+        ctx.set(unit.write_enable, 1)
+        ctx.set(unit.trap_cause_data, 0x2202)
+        ctx.set(unit.trap_cause_enable, 1)
+        ctx.set(unit.trap_fault_data, 0x3303)
+        ctx.set(unit.trap_fault_enable, 1)
+        await ctx.tick()
+        assert (ctx.get(unit.cause_data), ctx.get(unit.fault_data)) == (0x2202, 0x3303), (
+            f"a WSR {csr.name} and a trap in the same cycle leave the trap's value, because the "
+            f"trap comes from the instruction which just committed the WSR"
+        )
+
+    clocked(unit, process)
+
+
+def test_a_trap_writes_only_the_registers_it_enables() -> None:
+    unit: CsrRegFile = CsrRegFile(CsrRegInit(cause = 0x0101, fault = 0x2222))
+
+    async def process(ctx: object) -> None:
+        ctx.set(unit.trap_cause_data, 0xFFFF)
+        ctx.set(unit.trap_fault_data, 0x4444)
+        ctx.set(unit.trap_cause_enable, 1)
+        await ctx.tick()
+        assert ctx.get(unit.cause_data) == 0xFF3F, "a trap's CAUSE keeps bits 6 and 7 reserved"
+        assert ctx.get(unit.fault_data) == 0x2222, "a system call records CAUSE alone"
+
+        ctx.set(unit.trap_cause_enable, 0)
+        ctx.set(unit.trap_fault_enable, 1)
+        await ctx.tick()
+        assert (ctx.get(unit.cause_data), ctx.get(unit.fault_data)) == (0xFF3F, 0x4444)
+
+    clocked(unit, process)
+
+
 def test_extns_bit_zero_ignores_writes() -> None:
     unit: CsrRegFile = CsrRegFile(CsrRegInit(extns = 0x000F))
 
@@ -582,7 +623,7 @@ def test_mpucf_writes_reach_the_indexed_region() -> None:
             assert ctx.get(unit.read_data) == word, "MPUCF reads back the last region written"
 
         for slot in range(MPU_REGION_COUNT):
-            assert ctx.get(unit.mpu_unit.regions[slot]) == written[slot], \
+            assert ctx.get(unit.mpu_unit.regions[slot]) == written[slot] & REGION_BITS, \
                 f"MPUCF.Index should have selected region {slot}"
         assert ctx.get(unit.mpu_unit.index) == MPU_REGION_COUNT - 1
 
