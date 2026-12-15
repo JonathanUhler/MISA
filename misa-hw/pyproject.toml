@@ -13,7 +13,7 @@ dependencies = ["amaranth[builtin-yosys]~=0.5"]
 packages = ["misa_hw"]
 
 [project.optional-dependencies]
-test = ["pytest"]
+test = ["pytest", "pytest-xdist[psutil]"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

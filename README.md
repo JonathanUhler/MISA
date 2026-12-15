@@ -25,7 +25,7 @@ core architecutre and all architectural extensions.
 The `docs` directory includes a full specification of the project, including the ISA manual and
 notes about the workings/development of the build toolchain and simulators.
 
-## Building
+## Building and Testing
 
 Building the MISA toolchain requires:
 
@@ -36,15 +36,86 @@ Building the MISA toolchain requires:
 - Python 3.11 or later
 - Amaranth (with Yosys)
 
-Typing `make` in the root directory of the cloned repository will build all components of the
-project.
+Typing `make` in the root directory of the cloned repository will build the toolchain, `misa-spec`
+functional model, and set up a Python virtual environment with the toolchain and hardware installed.
 
-## Installing and Usage
+Run `make test` to run the hardware tests. Refer to `misa-hw/tests/README.md` for more information
+about the testing methodology.
 
-The project components can be installed with `make install`. By default, the installation will be
-made in the local `install` directory. A custom path can be set by specifying the Make variable
-`INSTALL_DIR`.
+## Usage
 
-The install directory will be populated with binaries and wrapper programs for each of the project
-components. The `*-exe` binaries contain minimal CLIs which are invoked by the corresponding `*`
-Python CLI wrappers.
+MISA is a fully-functional computer architecture. Given enough memory (e.g. through memory-mapped
+paging of the 64kB address space), and arbitrary-width software integers, it would be Turing
+complete.
+
+As a basic demo of functionality, here's MAXIM CRC8 as a complete program:
+
+```asm
+// File: crc8.S
+
+    .section text
+Reset_Handler:
+    SET2 RSCRATCH 0x01FF
+    WSR SADDR RSCRATCH      // Initialize stack pointer
+    SET2 RAB message
+    CALL crc8               // RT = crc8(&message)
+    HALT RT                 // exit(RT)
+
+crc8:
+    PUSHS RADDR
+    SET RT 0
+_crc8_loop:                 // while (*RAB != '\00')
+    LD RC RA 0
+    CMP RC R0
+    JMPI EQUAL _crc8_done
+    CALL crc8_update        // RT = crc8_update(RT, RC)
+    INC RB
+    ADC RA RA R0            // RAB++
+    GOTO _crc8_loop
+_crc8_done:
+    POPS RADDR
+    RET
+
+crc8_update:
+    XOR RT RT RC            // crc ^= byte
+    SET RD 8                // RD = bit counter
+    SET RE 0x8C
+_crc8_update_bit:
+    CLR                     // Shift 0 into top...
+    RRC RT RT               // ...and the low bit out into FLAGS.C
+    JMPI BELOW _crc8_update_skip
+    XOR RT RT RE
+_crc8_update_skip:
+    DEC RD
+    JMPI NOT_EQUAL _crc8_update_bit
+    RET
+
+Fault_Handler:
+    RSR CAUSE RA RB
+    HALT RB
+
+.section rodata
+message:
+    .asciiz "123456789"
+
+.section vectors
+    .space 12               // Reserved
+    .addr Fault_Handler     // Fault
+    .addr Reset_Handler     // Reset
+```
+
+The program can be built with `misa-as crc8.S -o crc8.bin -l="-g crc8.g"`, which produces a flat
+binary file and an object file with debug symbols. Start the MISA debugger with `misa-db` and
+then execute the following commands to load, inspect, and run the program:
+
+```
+load crc8.bin
+symbol-file crc8.g
+disassemble
+continue
+info registers
+```
+
+Once the program halts (at `PC = 0xC010` after 943 instructions), the value of the `CAUSE` register
+will be `0xA101`, indicating a `HALT` instruction was executed with the return code `0xA1`, which is
+the CRC8 value of the `message` string.
