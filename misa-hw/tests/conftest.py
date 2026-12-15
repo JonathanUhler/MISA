@@ -26,6 +26,11 @@ SEED_COUNTS: dict = {
     "profile_seed": PROFILE_SEEDS
 }
 
+GATED_MARKERS: dict = {
+    "exhaustive": "--exhaustive",
+    "diagnostic": "--diagnostics"
+}
+
 
 def pytest_addoption(parser: Parser) -> None:
     parser.addoption("--target", default = "amaranth", choices = sorted(TARGETS),
@@ -38,12 +43,15 @@ def pytest_addoption(parser: Parser) -> None:
                      help = "run the full campaign sizes instead of the quick ones")
     parser.addoption("--seeds", type = int, default = None,
                      help = "how many seeds to use per campaign (default: campaign-specific)")
+    parser.addoption("--diagnostics", action = "store_true",
+                     help = "run the diagnostics, which print measurements of the design")
 
 
 def pytest_configure(config: Config) -> None:
     for marker, description in (
         ("subset", "part of the verilog/gates subset"),
         ("exhaustive", "only runs under --exhaustive"),
+        ("diagnostic", "only runs under --diagnostics, and prints measurements"),
         ("random", "randomised campaign"),
         ("equivalence", "formal or netlist equivalence"),
         ("slow", "takes more than a few seconds")
@@ -62,12 +70,13 @@ def pytest_generate_tests(metafunc: Metafunc) -> None:
 
 
 def pytest_collection_modifyitems(config: Config, items: list) -> None:
-    if (config.getoption("--exhaustive")):
-        return
-    skip_exhaustive: MarkDecorator = mark.skip(reason = "only runs under --exhaustive")
-    for item in items:
-        if ("exhaustive" in item.keywords):
-            item.add_marker(skip_exhaustive)
+    for marker, option in GATED_MARKERS.items():
+        if (config.getoption(option)):
+            continue
+        skip: MarkDecorator = mark.skip(reason = f"only runs under {option}")
+        for item in items:
+            if (marker in item.keywords):
+                item.add_marker(skip)
 
 
 @fixture(scope = "session")

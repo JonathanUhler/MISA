@@ -278,8 +278,8 @@ not served).
 | `sd_i` | 4 | In | The sampled state of the four Pmod data lines.  |
 | `bus_granted` | 1 | In | Whether the host has granted the memory device bus to the controller.  |
 | `device_select` | 2 | In | Which memory device to address, as a `ChipSelect` encoding.  |
-| `read_delay` | 2 | In | How many clocks late to sample each read nibble, as a `ReadDelay` encoding. |
-| `tcem_preset` | 2 | In | Which tCEM preset bounds an open transaction. |
+| `read_delay` | 2 | In | How many clocks late to sample each read nibble, as a `ReadDelay` encoding (see Clock and Timing). |
+| `tcem_preset` | 2 | In | Which tCEM preset bounds an open transaction (see Clock and Timing). |
 | `mem_ready` | 1 | Out | Whether the requested transaction has completed on the current cycle.  |
 | `mem_read_data` | 8 | Out | When `mem_ready` is high, the byte read from `mem_addr`.  |
 | `mem_mapped` | 1 | Out | Constantly high: the memory device must provide memory at every address.  |

@@ -1,0 +1,126 @@
+### Clock and Timing
+
+The `misa-hw` design takes a single clock input through the Tiny Tapeout top-level `clk` signal.
+All of the synchronous logic in the design uses that clock signal. This section describes the
+minimum and maximum clock speeds that the design can operate at, and estimated performance
+measurements at different clock configurations.
+
+#### Clock Speed Constraints
+
+The `misa-hw` design is intended for use with the APS6404L-3SQR PSRAM chips on the Tiny Tapeout QSPI
+Pmod. Those memories have a $t_{CEM}$ time of 8 microseconds at standard grade temperatures, and are
+driven at half of the design's clock speed, which in combination sets the minimum safe clock speed
+for the design.
+
+The memory controller can operate at one of four possible $t_{CEM}$ period presets (which sets the
+maximum number of SCK clock periods per $t_{CEM}$ period, assuming some minimum design clock speed).
+Those presets are selected before the design is brought out of reset, and presist until the next
+reset (see Boot Process for more information on when and how to select a preset). The following
+presets are available:
+
+| `tcem_preset` | SCK Periods | Minimum Safe Clock (MHz) |
+|---------------|--------------|----------------------------|
+| `00` | 18 | 4.5 |
+| `01` | 48 | 12 |
+| `10` | 100 | 25 |
+| `11` | 200 | 50 |
+
+The slowest possible clock that the design can safely operate at with the recommended PSRAM memories
+is 4.5 MHz. Lower clock speeds may not meet $t_{CEM}$ timing, and may result in memory loss. Faster
+clock speeds are always safe in terms of memory integrity, and the primary impact of choosing a
+`tcem_preset` that is slower than the provided clock is higher CPI.
+
+The maximum clock speed that the design can operate at is set in part by the speed at which signals
+can reach the attacked memory through the design's I/O pads. Because that delay may vary slightly
+between shuttles, a second reset-time configuration is provided to add delay to the memory
+controller's read process. The following options are available:
+
+| `read_delay` | Sample Point | Maximum Safe Delay (SCK Cycles) |
+|--------------|---------------------------------------------|----------------------------|
+| `00` | 1 cycle late, as the controller lowers SCK next | Less than 2 |
+| `01` | 2 cycles late | Between 1 and 3 |
+| `10` | 3 cycles late | Between 2 and 4 |
+| `11` | Not delayed, as the controller raises SCK next | Less than 1 |
+
+The read delay determines when the memory controller latches the read nibble, in a number of SCK
+cycles relative to when SCK was initially raised. A longer read delay will cause the memory
+controller to wait for more SCK cycles before latching the read nibble. Setting `read_delay` does
+not affect $t_{CEM}$ management.
+
+#### Instruction Performance
+
+When the recommended PSRAM memories are used, and are capable of performing at half of the design's
+clock speed, programmers can expect the following performance from `misa-hw`. All instruction
+measurements are in cycles-per-instruction.
+
+The "General" column covers `ADD`, `ADC`, `SUB`, `SBB`, `AND`, `OR`, `XOR`, `RRC`, `SET`, and
+`WSR`. "Br. T" applies to both `JMP` and `JAL` when the branch is taken, and "Br. NT" applies to
+both when the branch is not taken (which is the same as a general instruction). The stack variants
+of `LD` and `ST` perform the same or marginally better than the random-access variants.
+
+| Clock | Read Delay | General | `LD` | `ST` | `RSR` | Br. T | Br. NT |
+|---------|------------|---------|-------|-------|-------|-------|--------|
+| 4.5 MHz | +0 cycles | 36.00 | 72.00 | 60.00 | 38.00 | 36.00 | 36.00 |
+| 4.5 MHz | +1 cycles | 38.00 | 72.00 | 62.00 | 38.00 | 38.00 | 38.00 |
+| 4.5 MHz | +2 cycles | 38.00 | 74.00 | 62.00 | 40.00 | 38.00 | 38.00 |
+| 4.5 MHz | +3 cycles | 40.00 | 74.00 | 64.00 | 40.00 | 40.00 | 40.00 |
+| 12 MHz | +0 cycles | 13.71 | 82.00 | 68.00 | 13.71 | 44.00 | 13.71 |
+| 12 MHz | +1 cycles | 15.86 | 78.00 | 70.00 | 15.86 | 46.00 | 15.86 |
+| 12 MHz | +2 cycles | 15.86 | 88.00 | 72.00 | 15.86 | 48.00 | 15.86 |
+| 12 MHz | +3 cycles | 20.00 | 82.00 | 74.00 | 20.00 | 50.00 | 20.00 |
+| 25 MHz | +0 cycles | 12.00 | 82.00 | 68.00 | 12.00 | 44.00 | 12.00 |
+| 25 MHz | +1 cycles | 13.86 | 78.00 | 70.00 | 13.93 | 46.00 | 13.86 |
+| 25 MHz | +2 cycles | 13.93 | 88.00 | 72.00 | 13.93 | 48.00 | 13.93 |
+| 25 MHz | +3 cycles | 15.93 | 82.00 | 74.00 | 16.00 | 50.00 | 15.93 |
+| 50 MHz | +0 cycles | 10.50 | 82.00 | 68.00 | 10.50 | 44.00 | 10.50 |
+| 50 MHz | +1 cycles | 13.00 | 78.00 | 70.00 | 13.07 | 46.00 | 13.00 |
+| 50 MHz | +2 cycles | 13.07 | 88.00 | 72.00 | 13.07 | 48.00 | 13.07 |
+| 50 MHz | +3 cycles | 14.93 | 82.00 | 74.00 | 14.93 | 50.00 | 14.93 |
+
+The different kinds of traps to the vector table addresses take the following numbers of cycles.
+"Prefetch" traps cover taking interrupts under the Interrupt Extension and the "PC overflow" fault.
+"Decode" traps cover the faults for "Illegal instruction", "Privileged instruction", "Improper
+return context", "Conditional context return", "Improper system call", and the execution of
+`SYSCALL` under the System Call Extension. "Execute" traps cover the faults for "Address overflow",
+"Privileged access", and "Vector write".
+
+| Clock | Read Delay | Prefetch Trap | Decode Trap | Execute Trap |
+|---------|------------|---------------|-------------|--------------|
+| 4.5 MHz | +0 cycles | 66 | 72 | 72 |
+| 4.5 MHz | +1 cycles | 68 | 74 | 76 |
+| 4.5 MHz | +2 cycles | 70 | 76 | 76 |
+| 4.5 MHz | +3 cycles | 72 | 78 | 80 |
+| 12 MHz | +0 cycles | 79 | 88 | 88 |
+| 12 MHz | +1 cycles | 81 | 86 | 92 |
+| 12 MHz | +2 cycles | 85 | 96 | 96 |
+| 12 MHz | +3 cycles | 87 | 92 | 100 |
+| 25 MHz | +0 cycles | 79 | 88 | 88 |
+| 25 MHz | +1 cycles | 81 | 86 | 92 |
+| 25 MHz | +2 cycles | 85 | 98 | 96 |
+| 25 MHz | +3 cycles | 89 | 92 | 100 |
+| 50 MHz | +0 cycles | 79 | 88 | 88 |
+| 50 MHz | +1 cycles | 81 | 86 | 92 |
+| 50 MHz | +2 cycles | 85 | 96 | 96 |
+| 50 MHz | +3 cycles | 89 | 92 | 100 |
+
+Returning from a system call or interrupt context (under the respective architectural extension)
+takes the following number of cycles.
+
+| Clock   | Read Delay | `RETS` | `RETI` |
+|---------|------------|--------|--------|
+| 4.5 MHz | +0 cycles  | 36     | 38     |
+| 4.5 MHz | +1 cycles  | 38     | 40     |
+| 4.5 MHz | +2 cycles  | 38     | 40     |
+| 4.5 MHz | +3 cycles  | 40     | 42     |
+| 12 MHz  | +0 cycles  | 44     | 44     |
+| 12 MHz  | +1 cycles  | 46     | 46     |
+| 12 MHz  | +2 cycles  | 48     | 48     |
+| 12 MHz  | +3 cycles  | 50     | 50     |
+| 25 MHz  | +0 cycles  | 44     | 44     |
+| 25 MHz  | +1 cycles  | 46     | 46     |
+| 25 MHz  | +2 cycles  | 48     | 48     |
+| 25 MHz  | +3 cycles  | 50     | 50     |
+| 50 MHz  | +0 cycles  | 44     | 44     |
+| 50 MHz  | +1 cycles  | 46     | 46     |
+| 50 MHz  | +2 cycles  | 48     | 48     |
+| 50 MHz  | +3 cycles  | 50     | 50     |

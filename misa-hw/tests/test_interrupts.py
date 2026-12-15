@@ -7,8 +7,8 @@ from misa_hw.grammar import AccessKind, CmpFlag, CntxtField, CsrReg, Extn, Fault
 from compare import Directed, EVERYTHING, expect_fault, handler_entries, handler_index
 from generators import (
     DEFAULT_EXTNS, HANDLER_BASE, ILLEGAL_WORD, INTERRUPTS_ENABLED, INTERRUPT_BASE, POP_OFFSET,
-    PUSH_OFFSET, STACK_PAIR, STACK_RESET, SYSCALL_BASE, USER_MODE, USER_PAGE_REGION,
-    directed_image
+    PUSH_OFFSET, RETI_WORD, RETS_WORD, STACK_PAIR, STACK_RESET, SYSCALL_BASE, USER_MODE,
+    USER_PAGE_REGION, directed_image
 )
 from memory import FixedLatency, MemMap, MemoryLatency, ZeroLatency, memmap_with
 from programs import (
@@ -878,9 +878,6 @@ def test_cx_02_an_edge_before_interrupts_are_enabled_is_taken_right_after_the_wr
 
 
 PENDING: int = CntxtField.EN_IR | CntxtField.PEND_IR
-
-RETI_WORD: int = jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RETIR)
-RETS_WORD: int = jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RETSC)
 
 TAIL: tuple = (set_inst(GpReg.RA, 0x01), set_inst(GpReg.RB, 0x02), halt_inst(GpReg.RA))
 

@@ -66,6 +66,8 @@ USER_MODE_WORDS: tuple = (
 )
 
 ILLEGAL_WORD: int = rrc_inst(GpReg.RB, GpReg.RA, reserved = 0x1)
+RETI_WORD: int = jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RETIR)
+RETS_WORD: int = jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RETSC)
 
 
 @dataclass(frozen = True)
