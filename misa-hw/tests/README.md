@@ -129,10 +129,13 @@ The profiles are:
 
 ### QSPI Pmod Model
 
-Every test campaign except `test_qspi.py` and `test_top.py` tests `MisaCore` directory a memory bus
-functional model, and do not use the `QspiController` module or `TtUmMisa` top module. The two
-test campaigns that do target those modules use the Tiny Tapeout QSPI Pmod model in `pmod.py`, which
-is a cycle-level model of the one 25Q128JVSM flash chip and two APS6404L-3SQR PSRAM chips.
+Except for `test_qspi.py` and `test_top.py`, the test campaigns that run programs test `MisaCore`
+directly against a memory bus functional model, and do not use the `QspiController` module or
+`TtUmMisa` top module. The two test campaigns that do target those modules use the Tiny Tapeout QSPI
+Pmod model in `pmod.py`, which is a cycle-level model of the one W25Q128JVSIM flash chip and two
+APS6404L-3SQR PSRAM chips.
 
 The model skips some low-level hardware details, like the setup process required to initialize the
-memory chips and put them in quad/burst mode. Nanosecond-level timing is also not modelled.
+memory chips and put them in quad/burst mode. It assumes that setup has been done, including the
+flash's Set Read Parameters (`C0h`) command, which changes its QPI Fast Read from the default 2 dummy
+clocks to the 4 wait cycles that the controller uses. Nanosecond-level timing is also not modelled.

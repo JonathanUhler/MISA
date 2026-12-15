@@ -88,7 +88,7 @@ class QpiDevice:
 
     @classmethod
     def psram(cls, name: PmodDevice, contents: bytes) -> "QpiDevice":
-        # APS6404L: Fast Read = 4 clocks and Fast Read Quad = 6 closk. QPI write takes 02h or 38h.
+        # APS6404L: Fast Read = 4 clocks and Fast Read Quad = 6 clocks. QPI write takes 02h or 38h.
         # A burst wraps inside its 1 KiB page, which a master must never read into.
         return cls(name, contents,
                    reads = {QpiCommand.FAST_READ: 4, QpiCommand.FAST_READ_QUAD: 6},
@@ -362,6 +362,15 @@ class PmodBus:
                 )
             device.rising(self.last_sd_out & ALL_LINES, self.last_sd_oe & ALL_LINES)
         elif (not sck) and (self.last_sck):
+            # Winbond: "the IO pins should be high-impedance prior to the falling edge of the first
+            # data out clock". A release on that same edge overlaps the device's drive.
+            if (device.phase == Phase.READ) and (not device.driving) \
+                    and (self.last_sd_oe & ALL_LINES):
+                raise PmodError(
+                    f"cycle {self.cycle}: the master drove SD lines {self.last_sd_oe:#06b} up to "
+                    f"the falling edge on which {device.name} starts driving read data; it must "
+                    f"release them before that edge"
+                )
             device.falling()
 
         self.select_cycles += 1

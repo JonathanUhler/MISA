@@ -1,7 +1,9 @@
 import base64
 from dataclasses import dataclass, replace
 
-from misa_hw.grammar import CNTXT_IMPLEMENTED, CntxtField, CsrReg, Extn, MpucfField
+from misa_hw.grammar import (
+    CAUSE_IMPLEMENTED, CNTXT_IMPLEMENTED, CntxtField, CsrReg, Extn, MpucfField
+)
 from misa_hw.init import CoreInit, CsrRegInit, GpRegInit, MpuInit
 from misa_hw.mpu_unit import REGION_BITS
 
@@ -20,7 +22,7 @@ CSR_WRITE_MASKS: dict = {
     "saddr": 0xFFFF,
     "raddr": 0xFFFF,
     "flags": 0x000F,
-    "cause": 0xFF3F,
+    "cause": CAUSE_IMPLEMENTED,
     "extns": 0x000F,
     "fault": 0xFFFF,
     "retsc": 0xFFFF,
@@ -247,7 +249,7 @@ class MisaState:
     def from_record(cls, record: SpecRecord) -> "MisaState":
         scalars: dict = record.scalars
         mpucf: int = _word(record.specials.get("mpucf", "0"))
-        index: int = (mpucf >> 3) & 0b11
+        index: int = mpu_window_index(mpucf)
 
         regions: list = [
             _word(record.mpu.get(str(slot), "0")) for slot in range(MPU_REGION_COUNT)
@@ -290,7 +292,7 @@ class MisaState:
         index: int = self.mpu_index
         if ("mpucf" in record.specials):
             mpucf: int = _word(record.specials["mpucf"])
-            index = (mpucf >> 3) & 0b11
+            index = mpu_window_index(mpucf)
             regions[index] = mpucf
 
         gp_regs: list = list(self.gp_regs)

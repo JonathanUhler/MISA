@@ -96,6 +96,7 @@ class MpucfField(FieldMask, IntEnum, shape = 16):
 
 
 CNTXT_IMPLEMENTED: int = 0xFF07
+CAUSE_IMPLEMENTED: int = 0xFF3F
 
 
 class Extn(IntEnum, shape = 4):

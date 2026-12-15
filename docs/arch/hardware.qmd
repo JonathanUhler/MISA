@@ -291,8 +291,9 @@ special register.
 
 #### `CsrRegFile`
 
-The special register file, which supports up to one read and one write per cycle. Some registers are
-always accessible through additional output ports.
+The special register file, which supports up to one read and one write per cycle, plus a trap's
+record of `CAUSE` and `FAULT` through their own inputs (described below). Some registers are always
+accessible through additional output ports.
 
 | Port | Width | Direction | Purpose |
 |-----------------|-------|-----------|----------------------------------------------------------------------------------------------------|
@@ -302,6 +303,10 @@ always accessible through additional output ports.
 | `write_enable` | 1 | In | Whether to write `write_data` into `write_csr_reg` on the current cycle.  |
 | `mpu_query_addr` | 16 | In | The address to ask the memory protection unit about on the current cycle.  |
 | `pend_ir` | 1 | In | The value to read back as `CNTXT.PendIr`.  |
+| `trap_cause_data` | 16 | In | The value a trap records in `CAUSE`, if `trap_cause_enable` is high.  |
+| `trap_cause_enable` | 1 | In | Whether a trap records `trap_cause_data` in `CAUSE` on the current cycle.  |
+| `trap_fault_data` | 16 | In | The value a trap records in `FAULT`, if `trap_fault_enable` is high.  |
+| `trap_fault_enable` | 1 | In | Whether a trap records `trap_fault_data` in `FAULT` on the current cycle.  |
 | `read_data` | 16 | Out | The contents of `read_csr_reg` from the current cycle.  |
 | `saddr_data` | 16 | Out | The contents of the `SADDR` register on the current cycle.  |
 | `flags_data` | 4 | Out | The contents of the `FLAGS` register on the current cycle.  |
@@ -320,6 +325,12 @@ which this file instantiates, so a read or write of `MPUCF` is served by that un
 belongs to the core's interrupt sampler (see `MisaCore`). The `pend_ir` input is inserted as bit 2
 when `CNTXT` is read. A write to `CNTXT` changes only the fields whose extensions are all enabled
 under the current `EXTNS`, and never changes the `PendIr` bit.
+
+A trap records `CAUSE` and `FAULT` through their own inputs rather than through the write port, so
+it can record them in the cycle the trap is detected even when that cycle also writes another
+special register. When a trap and the write port name the same register in one cycle, the trap's
+value is kept. That only happens when an instruction which writes `CAUSE` or `FAULT` completes and
+its sequential increment then overflows the program counter (which faults).
 
 #### `DecoderUnit`
 
@@ -382,12 +393,12 @@ derives `read_data` from the region that index names. A read of `MPUCF` therefor
 with the region the MPU is enforcing.
 
 A region register holds only the `Exec`, `Write`, `Read`, `Size`, and `Base` fields of the MPU word
-written to it. The `Index` field is not stored, and comes from whatever is provided by `RSR` during
-reads.
+written to it. The `Index` field is not stored in the region, and instead `read_data` takes it from
+the stored index of the last write.
 
-An address is tested against a region by masking rather than shifting, since doing so saves area
-and logic levels. An address is within a region (as checked by `misa-hw`) when
-`((Address >> 8) XOR Base) AND (0xFF << Size)` is zero.
+An address is tested against a region by masking rather than shifting, since doing so saves area and
+logic levels. An address is within a region (as checked by `misa-hw`) when `((Address >> 8) XOR
+Base) AND (0xFF << Size)` is zero.
 
 #### `MisaCore`
 
@@ -430,14 +441,16 @@ instructions. The reset sequence itself produces no pulse, and neither does a fa
 interrupt entry, because none executes a new instruction. A halted core produces no further pulses,
 so the last state of a run is the one held while `state_data` reports `HALTED`.
 
-The core holds the value of `CNTXT.PendIr`, rather than `CsrRegFile`. `PendIr` is also copied into
-a second flip-flop on every `boundary_data` cycle, so that a change in the middle of an instruction
+The core holds the value of `CNTXT.PendIr`, rather than `CsrRegFile`. `PendIr` is also copied into a
+second flip-flop on every `boundary_data` cycle, so that a change in the middle of an instruction
 which reads `CNTXT` is not reflected until the next instruction. For example, an interrupt that is
 triggered in the `DECODE` stage of a `RSR CNTXT` instruction does not reflect as `PendIr = 1` in the
 output of the instruction, assuming `PendIr = 0` at the instruction's starting boundary.
 
-The core computes the effective address of every load and store in the  `DECODE` state, and stores
-it in an internal register for subsequent load/store states.
+The core computes the effective address of every load and store in the `DECODE` state, and keeps it
+in an internal register for the execute states. `EXECUTE_LD`, `EXECUTE_ST`, and `EXECUTE_LD_STK`
+address memory with that register. `EXECUTE_ST_STK` stores at the current `SADDR`, and both stack
+states write the register back into `SADDR`.
 
 #### `QspiController`
 
@@ -448,6 +461,10 @@ single-byte transactions in quad mode.
 The memory controller requires that the memory device be pre-initialized (i.e. reset, have quad mode
 enabled, and have a program loaded into the memory). The memory controller is incapable of
 initializing a memory itself, in order to save area and complexity in the hardware design.
+
+The controller reads with QPI Fast Read (`0Bh`) and 4 wait cycles, as the PSRAM's command table
+specifies. The flash defaults to 2 dummy clocks for that command, so a host that boots from the
+flash must also send Set Read Parameters (`C0h`) to select 4.
 
 Further, the memory controller assumes that all 64kB of memory are mapped with inherent read, write,
 and execute capabilities. This decision was also motivated by complexity (and avoiding committing to
@@ -489,7 +506,8 @@ The QSPI controller drives `mem_ready` and `mem_read_data` from registers and no
 based on the request being answered. This is slightly better for the critical path. Memory requests
 from the core are addressed with a minimum of one cycle of latency (i.e. never in the same cycle
 that the request was made). This includes requests served by the single-byte prefetch buffer in the
-memory controller (which takes exactly one cycle).
+memory controller, which takes one cycle when the controller is idle. A request for the byte the
+buffer is still fetching is answered one cycle after that fetch completes.
 
 The controller does not copy a request before sending it. While it sends the command, address, and
 write data, it reads `mem_addr` and `mem_write_data` one nibble ahead into a 4-bit output register,
@@ -762,11 +780,8 @@ encodings.
 | 18 | `EXECUTE_RETIR_LO` |
 | 19 | `EXECUTE_HALT` |
 | 20 | `HALTED` |
-| 21 | `TRAP_CAUSE` |
-| 22 | `TRAP_LINK` |
-| 23 | `TRAP_ENTER` |
-| 24 | `TRAP_HALT_CAUSE` |
-| 25 | `TRAP_HALT_FAULT` |
+| 21 | `TRAP_LINK` |
+| 22 | `TRAP_ENTER` |
 
 
 `QspiController.state_data`:
@@ -804,22 +819,25 @@ A fault, system call, interrupt, and reset all reach their handler through one s
 collectively termed a "trap". The appropriate handler address is read before any logic related to
 the handler entry (e.g. saving state for an interrupt), so a failed vector read has no side effects
 other than discarding a pending interrupt, whose `CNTXT.PendIr` is cleared when `FETCH_LO` takes
-it. A fault's ring clear in `VECTOR_LO` is part of the fault rather than of an entry. The trap
-sequence is:
+it. A fault's ring clear in `VECTOR_LO` is part of the fault rather than of an entry.
+
+A fault records `CAUSE` and `FAULT`, and a system call records `CAUSE`, through the trap inputs of
+`CsrRegFile` in the cycle the trap is detected, and continues at `VECTOR_LO`. An interrupt and reset
+record neither. A handler address which cannot be read is itself a fault: its `CAUSE` and `FAULT`
+are recorded in the cycle the read is refused, and the sequence restarts at `VECTOR_LO` with the
+fault vector. If the fault vector is the one which cannot be read, the core halts instead, with
+`FAULT` recording `0xFFFC`. The trap sequence is:
 
 | State | Purpose |
 |-------------------|------------------------------------------------------------------------------|
-| `TRAP_CAUSE` | Record `CAUSE`. A fault and a system call start here, and an interrupt or reset do not (because they cannot/do not affect `CAUSE`). |
-| `VECTOR_LO` | Read the low byte of the handler address. An interrupt and reset start here. A fault clears `CNTXT.Ring` here (under the Privilege Extension), whether or not the read succeeds. |
+| `VECTOR_LO` | Read the low byte of the handler address. A fault clears `CNTXT.Ring` here (under the Privilege Extension), whether or not the read succeeds. |
 | `VECTOR_HI` | Read the high byte of the handler address into a buffer. On the cycle a successful interrupt vector read completes, record `RSCRATCH0` and `RSCRATCH1` in `RSCIR`. |
-| `TRAP_LINK` | Record `FAULT`, `RETSC`, or `RETIR` based on the kind of trap. |
+| `TRAP_LINK` | Record `RETSC` or `RETIR` based on the kind of trap. A fault or reset records nothing here. |
 | `TRAP_ENTER` | Enter the context and set the program counter from the buffer. A system call saves `CNTXT.Ring` in `CNTXT.RingSc`, clears it, and sets `CNTXT.InSc`. An interrupt saves `CNTXT.Ring` in `CNTXT.RingIr` and `FLAGS` in `CNTXT.FlagsIr`, clears the ring bit, and sets `CNTXT.InIr`. A fault or reset writes no special register here. |
-| `TRAP_HALT_CAUSE` | Record `CAUSE` for a fault handler address which could not be read. |
-| `TRAP_HALT_FAULT` | Record `FAULT` as `0xFFFC` and halt. |
 
-Each state writes at most one special register, so the core needs only the one write port. Every
-`CNTXT` write goes through the register file's mask, so a ring bit save or clear has no effect while
-the Privilege Extension is disabled.
+Each state writes at most one special register through the write port, so the core needs only the
+one write port alongside the trap inputs. Every `CNTXT` write goes through the register file's mask,
+so a ring bit save or clear has no effect while the Privilege Extension is disabled.
 
 The returns from a context use the same port. `JMP ALWAYS RETSC` restores `CNTXT.Ring` from
 `CNTXT.RingSc`, clears `CNTXT.InSc`, and branches in `EXECUTE_JMP_CSR`. `JMP ALWAYS RETIR` takes

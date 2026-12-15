@@ -1,5 +1,6 @@
 from amaranth import Module
 from amaranth.sim import Simulator
+from pytest import mark
 
 from misa_hw.alu_unit import AluUnit
 from misa_hw.cmp_unit import CmpUnit
@@ -530,6 +531,46 @@ def test_cause_write_drops_its_reserved_bits() -> None:
         await ctx.tick()
         ctx.set(unit.write_enable, 0)
         assert ctx.get(unit.cause_data) == 0x0000, "bits 6 and 7 of CAUSE are reserved"
+
+    clocked(unit, process)
+
+
+@mark.parametrize("csr", [CsrReg.CAUSE, CsrReg.FAULT], ids = lambda csr: csr.name)
+def test_a_trap_write_wins_over_the_write_port(csr: CsrReg) -> None:
+    unit: CsrRegFile = CsrRegFile()
+
+    async def process(ctx: object) -> None:
+        ctx.set(unit.write_csr_reg, csr)
+        ctx.set(unit.write_data, 0x1111)
+        ctx.set(unit.write_enable, 1)
+        ctx.set(unit.trap_cause_data, 0x2202)
+        ctx.set(unit.trap_cause_enable, 1)
+        ctx.set(unit.trap_fault_data, 0x3303)
+        ctx.set(unit.trap_fault_enable, 1)
+        await ctx.tick()
+        assert (ctx.get(unit.cause_data), ctx.get(unit.fault_data)) == (0x2202, 0x3303), (
+            f"a WSR {csr.name} and a trap in the same cycle leave the trap's value, because the "
+            f"trap comes from the instruction which just committed the WSR"
+        )
+
+    clocked(unit, process)
+
+
+def test_a_trap_writes_only_the_registers_it_enables() -> None:
+    unit: CsrRegFile = CsrRegFile(CsrRegInit(cause = 0x0101, fault = 0x2222))
+
+    async def process(ctx: object) -> None:
+        ctx.set(unit.trap_cause_data, 0xFFFF)
+        ctx.set(unit.trap_fault_data, 0x4444)
+        ctx.set(unit.trap_cause_enable, 1)
+        await ctx.tick()
+        assert ctx.get(unit.cause_data) == 0xFF3F, "a trap's CAUSE keeps bits 6 and 7 reserved"
+        assert ctx.get(unit.fault_data) == 0x2222, "a system call records CAUSE alone"
+
+        ctx.set(unit.trap_cause_enable, 0)
+        ctx.set(unit.trap_fault_enable, 1)
+        await ctx.tick()
+        assert (ctx.get(unit.cause_data), ctx.get(unit.fault_data)) == (0xFF3F, 0x4444)
 
     clocked(unit, process)
 

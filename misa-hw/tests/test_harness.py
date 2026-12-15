@@ -535,12 +535,14 @@ def qpi_nibbles(*values: tuple) -> list:
 
 
 def clock_frame(bus: PmodBus, device: PmodDevice, out: list, wait: int = 0, read: int = 0,
-                drive_during_read: bool = False, enables: list = None) -> list:
+                drive_during_wait: bool = False, drive_during_read: bool = False,
+                enables: list = None) -> list:
     selected: dict = {name: int(name != device) for name in PmodDevice}
     released: dict = {name: 1 for name in PmodDevice}
     lines: list = list(enables or [ALL_LINES] * len(out))
+    wait_enable: int = ALL_LINES if (drive_during_wait) else 0
     read_enable: int = ALL_LINES if (drive_during_read) else 0
-    periods: list = list(zip(out, lines)) + [(0, read_enable)] * (wait + read)
+    periods: list = list(zip(out, lines)) + [(0, wait_enable)] * wait + [(0, read_enable)] * read
 
     sampled: list = []
     for index, (nibble, enable) in enumerate(periods):
@@ -614,6 +616,11 @@ def drive_during_read(bus: PmodBus) -> None:
                 wait = 4, read = 2, drive_during_read = True)
 
 
+def drive_through_wait(bus: PmodBus) -> None:
+    clock_frame(bus, PmodDevice.RAM_A, qpi_nibbles((QpiCommand.FAST_READ, 1), (0x0100, 3)),
+                wait = 4, read = 2, drive_during_wait = True)
+
+
 def unknown_command(bus: PmodBus) -> None:
     clock_frame(bus, PmodDevice.RAM_A, qpi_nibbles((0x9F, 1), (0x0000, 3)))
 
@@ -662,6 +669,7 @@ def back_to_back(bus: PmodBus) -> None:
 @mark.parametrize("violation, options, problem", [
     (read_past_page, {}, "past the end of its 1024-byte page"),
     (drive_during_read, {}, "drives SD lines"),
+    (drive_through_wait, {}, "release them before that edge"),
     (unknown_command, {}, "does not implement"),
     (far_address, {}, "outside the 64 KiB window"),
     (undriven_command, {}, "floating"),

@@ -48,11 +48,8 @@ class CoreState(StrEnum):
     EXECUTE_HALT     = "EXECUTE_HALT"
     HALTED           = "HALTED"
 
-    TRAP_CAUSE      = "TRAP_CAUSE"
-    TRAP_LINK       = "TRAP_LINK"
-    TRAP_ENTER      = "TRAP_ENTER"
-    TRAP_HALT_CAUSE = "TRAP_HALT_CAUSE"
-    TRAP_HALT_FAULT = "TRAP_HALT_FAULT"
+    TRAP_LINK  = "TRAP_LINK"
+    TRAP_ENTER = "TRAP_ENTER"
 
 
 CORE_STATE_CODES: dict = {
@@ -77,11 +74,8 @@ CORE_STATE_CODES: dict = {
     CoreState.EXECUTE_RETIR_LO: 18,
     CoreState.EXECUTE_HALT:     19,
     CoreState.HALTED:           20,
-    CoreState.TRAP_CAUSE:       21,
-    CoreState.TRAP_LINK:        22,
-    CoreState.TRAP_ENTER:       23,
-    CoreState.TRAP_HALT_CAUSE:  24,
-    CoreState.TRAP_HALT_FAULT:  25
+    CoreState.TRAP_LINK:        21,
+    CoreState.TRAP_ENTER:       22
 }
 
 CORE_STATE_BITS: int = (len(CORE_STATE_CODES) - 1).bit_length()
@@ -147,11 +141,8 @@ class MisaCore(Component):
             (CoreState.EXECUTE_RETIR_LO, self.elaborate_execute_retir_lo),
             (CoreState.EXECUTE_HALT,     self.elaborate_execute_halt),
             (CoreState.HALTED,           self.elaborate_halted),
-            (CoreState.TRAP_CAUSE,       self.elaborate_trap_cause),
             (CoreState.TRAP_LINK,        self.elaborate_trap_link),
-            (CoreState.TRAP_ENTER,       self.elaborate_trap_enter),
-            (CoreState.TRAP_HALT_CAUSE,  self.elaborate_trap_halt_cause),
-            (CoreState.TRAP_HALT_FAULT,  self.elaborate_trap_halt_fault)
+            (CoreState.TRAP_ENTER,       self.elaborate_trap_enter)
         ]
 
         with m.FSM(init = self.init_state) as fsm:
@@ -190,8 +181,6 @@ class MisaCore(Component):
         self.pend_ir: Signal = Signal(1, init = bool(init.special.cntxt & CntxtField.PEND_IR))
 
         # Intermediate values (for states in the FSM to store persistent data)
-        self.cause: Signal = Signal(16)
-        self.fault_loc: Signal = Signal(16)
         self.vector_sel: Signal = Signal(VectorSelect, init = VectorSelect.RESET)
         self.data_buf: Signal = Signal(8)
         self.addr_buf: Signal = Signal(16)
@@ -402,24 +391,30 @@ class MisaCore(Component):
 
 
     def trap_value(self, m: Module, cause: Value, loc: Value) -> None:
-        m.d.sync += [
-            self.cause.eq(cause),
-            self.fault_loc.eq(loc),
-            self.vector_sel.eq(VectorSelect.FAULT)
+        self.record_trap(m, cause, loc)
+        m.d.sync += self.vector_sel.eq(VectorSelect.FAULT)
+        m.next = CoreState.VECTOR_LO
+
+
+    def record_trap(self, m: Module, cause: Value, loc: Value = None) -> None:
+        m.d.comb += [
+            self.csr_reg_file.trap_cause_data.eq(cause),
+            self.csr_reg_file.trap_cause_enable.eq(1)
         ]
-        m.next = CoreState.TRAP_CAUSE
+        if (loc is not None):
+            m.d.comb += [
+                self.csr_reg_file.trap_fault_data.eq(loc),
+                self.csr_reg_file.trap_fault_enable.eq(1)
+            ]
 
 
     def vector_fault(self, m: Module) -> None:
-        m.d.sync += [
-            self.cause.eq(self.access_cause),
-            self.fault_loc.eq(self.vector_addr(0))
-        ]
+        self.record_trap(m, self.access_cause, self.vector_addr(0))
         with m.If(self.vector_sel == VectorSelect.FAULT):
-            m.next = CoreState.TRAP_HALT_CAUSE
+            m.next = CoreState.HALTED
         with m.Else():
             m.d.sync += self.vector_sel.eq(VectorSelect.FAULT)
-            m.next = CoreState.TRAP_CAUSE
+            m.next = CoreState.VECTOR_LO
 
 
     def elaborate_vector_lo(self, m: Module) -> None:
@@ -586,13 +581,11 @@ class MisaCore(Component):
                     with m.If(decoder.is_syscall & self.pc_carry):
                         self.trap(m, FaultKind.ADDR_OVERFLOW, C(OverflowKind.LINK, 8))
                     with m.Elif(decoder.is_syscall):
-                        m.d.sync += [
-                            self.cause.eq(self.cause_value(
-                                FaultKind.HALT, self.gp_reg_file.read_data_a
-                            )),
-                            self.vector_sel.eq(VectorSelect.SYSCALL)
-                        ]
-                        m.next = CoreState.TRAP_CAUSE
+                        self.record_trap(
+                            m, self.cause_value(FaultKind.HALT, self.gp_reg_file.read_data_a)
+                        )
+                        m.d.sync += self.vector_sel.eq(VectorSelect.SYSCALL)
+                        m.next = CoreState.VECTOR_LO
                     with m.Else():
                         m.next = CoreState.EXECUTE_HALT
 
@@ -847,23 +840,8 @@ class MisaCore(Component):
         m.next = CoreState.HALTED
 
 
-    def elaborate_trap_cause(self, m: Module) -> None:
-        m.d.comb += [
-            self.csr_reg_file.write_csr_reg.eq(CsrReg.CAUSE),
-            self.csr_reg_file.write_data.eq(self.cause),
-            self.csr_reg_file.write_enable.eq(1)
-        ]
-        m.next = CoreState.VECTOR_LO
-
-
     def elaborate_trap_link(self, m: Module) -> None:
         with m.Switch(self.vector_sel):
-            with m.Case(VectorSelect.FAULT):
-                m.d.comb += [
-                    self.csr_reg_file.write_csr_reg.eq(CsrReg.FAULT),
-                    self.csr_reg_file.write_data.eq(self.fault_loc),
-                    self.csr_reg_file.write_enable.eq(1)
-                ]
             with m.Case(VectorSelect.SYSCALL):
                 m.d.comb += [
                     self.csr_reg_file.write_csr_reg.eq(CsrReg.RETSC),
@@ -901,21 +879,3 @@ class MisaCore(Component):
                 ]
         m.d.sync += self.pc.eq(self.inst)
         m.next = CoreState.FETCH_LO
-
-
-    def elaborate_trap_halt_cause(self, m: Module) -> None:
-        m.d.comb += [
-            self.csr_reg_file.write_csr_reg.eq(CsrReg.CAUSE),
-            self.csr_reg_file.write_data.eq(self.cause),
-            self.csr_reg_file.write_enable.eq(1)
-        ]
-        m.next = CoreState.TRAP_HALT_FAULT
-
-
-    def elaborate_trap_halt_fault(self, m: Module) -> None:
-        m.d.comb += [
-            self.csr_reg_file.write_csr_reg.eq(CsrReg.FAULT),
-            self.csr_reg_file.write_data.eq(self.fault_loc),
-            self.csr_reg_file.write_enable.eq(1)
-        ]
-        m.next = CoreState.HALTED
