@@ -49,3 +49,4 @@ $(VENV_DIR)/bin/activate:
 	python3.11 -m venv $(VENV_DIR)
 	$(VENV_DIR)/bin/pip3 install -e misa-cli
 	$(VENV_DIR)/bin/pip3 install -e misa-hw[test]
+	$(VENV_DIR)/bin/pip3 install jupyter wavedrom

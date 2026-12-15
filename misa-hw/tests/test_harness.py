@@ -605,6 +605,27 @@ def test_an_aborted_pmod_write_writes_nothing_when_aborts_are_allowed() -> None:
     assert bus.transactions()[-1].aborted
 
 
+@mark.parametrize("round_trip", [1, 3])
+def test_the_pmod_model_returns_each_level_after_the_round_trip(round_trip: int) -> None:
+    out: list = qpi_nibbles((QpiCommand.FAST_READ, 1), (0x0123, 3))
+    levels: dict = {}
+    for trip in (0, round_trip):
+        bus: PmodBus = pmod_with(round_trip = trip)
+        selected: dict = {name: int(name != PmodDevice.RAM_A) for name in PmodDevice}
+        returned: list = []
+        for nibble, enable in [(nibble, ALL_LINES) for nibble in out] + [(0, 0)] * 8:
+            returned.append(bus.step(selected, 0, nibble, enable))
+            returned.append(bus.step(selected, 1, nibble, enable))
+        levels[trip] = returned
+
+    assert levels[round_trip] == [0] * round_trip + levels[0][:-round_trip]
+
+
+def test_the_pmod_model_refuses_a_negative_round_trip() -> None:
+    with raises(ValueError, match = "would return a level early"):
+        pmod_with(round_trip = -1)
+
+
 def read_past_page(bus: PmodBus) -> None:
     clock_frame(bus, PmodDevice.RAM_A,
                 qpi_nibbles((QpiCommand.FAST_READ, 1), (PSRAM_PAGE_SIZE - 1, 3)), wait = 4,

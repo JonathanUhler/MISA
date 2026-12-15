@@ -18,6 +18,24 @@ class ChipSelect(IntEnum, shape = 2):
     FLASH = 2
 
 
+class ReadDelay(IntEnum, shape = 2):
+    ONE   = 0b00
+    TWO   = 0b01
+    THREE = 0b10
+    ZERO  = 0b11
+
+
+    def cycles(self) -> int:
+        return (self.value + 1) % len(ReadDelay)
+
+
+class RxNibble(IntEnum, shape = 2):
+    NONE      = 0b00
+    HIGH      = 0b01
+    LOW       = 0b10
+    LOW_AHEAD = 0b11
+
+
 class QspiState(StrEnum):
     BUS_RELEASED = "BUS_RELEASED"
 
@@ -45,6 +63,8 @@ QSPI_STATE_CODES: dict = {
 
 QSPI_STATE_BITS: int = (len(QSPI_STATE_CODES) - 1).bit_length()
 
+DRIVING_STATES: frozenset = frozenset((QspiState.CMD, QspiState.ADDR, QspiState.WRITE_DATA))
+
 CMD_PERIODS: int = 2
 ADDR_PERIODS: int = 6
 BYTE_PERIODS: int = 2
@@ -55,8 +75,14 @@ READ_FRAME_PERIODS: int = CMD_PERIODS + ADDR_PERIODS + WAIT_PERIODS + BYTE_PERIO
 
 PAGE_BITS: int = 10
 
-TCEM_PERIODS: int = 48
+# tCEM is 8 us for the standard grade APS6404L. The tcem counter counts SCK periods of two clocks,
+# so a preset of P periods holds chip select low for at most 8 us at clocks of at least P / 4 us:
+# these are safe at 4.5, 12, 25, and 50 MHz.
+TCEM_PRESETS: tuple = (18, 48, 100, 200)
+TCEM_PRESET_BITS: int = 2
 TCEM_MARGIN: int = 4
+
+MAX_READ_DELAY: int = max(delay.cycles() for delay in ReadDelay)
 
 SD_OE_QUAD: int = 0b1111
 SD_OE_NONE: int = 0b0000
@@ -85,18 +111,26 @@ class QspiController(Component):
     # Host/top connections
     bus_granted: In(1)
     device_select: In(ChipSelect)
+    read_delay: In(ReadDelay)
+    tcem_preset: In(TCEM_PRESET_BITS)
     bus_claim: Out(1)
 
     state_data: Out(QSPI_STATE_BITS)
 
 
-    def __init__(self, tcem_periods: int = TCEM_PERIODS):
-        if (tcem_periods < READ_FRAME_PERIODS + TCEM_MARGIN):
+    def __init__(self, tcem_presets: tuple = TCEM_PRESETS):
+        if (len(tcem_presets) != 1 << TCEM_PRESET_BITS):
             raise ValueError(
-                f"tcem_periods={tcem_periods} cannot hold the {READ_FRAME_PERIODS} period read "
-                f"frame plus the {TCEM_MARGIN} period margin"
+                f"tcem_presets has {len(tcem_presets)} entries, where the {TCEM_PRESET_BITS} bit "
+                f"tcem_preset input selects one of {1 << TCEM_PRESET_BITS}"
             )
-        self.tcem_periods: int = tcem_periods
+        for periods in tcem_presets:
+            if (periods < READ_FRAME_PERIODS + TCEM_MARGIN):
+                raise ValueError(
+                    f"the tCEM preset of {periods} periods cannot hold the {READ_FRAME_PERIODS} "
+                    f"period read frame plus the {TCEM_MARGIN} period margin"
+                )
+        self.tcem_presets: tuple = tuple(tcem_presets)
         super().__init__()
 
 
@@ -107,6 +141,7 @@ class QspiController(Component):
         self.elaborate_datapath(m)
         self.elaborate_pins(m)
         self.elaborate_serve(m)
+        self.elaborate_receive(m)
 
         states: list = [
             (QspiState.BUS_RELEASED, self.elaborate_bus_released),
@@ -137,15 +172,13 @@ class QspiController(Component):
         self.phase: Signal = Signal(1)
         self.tick: Signal = Signal(1)
         self.clocking: Signal = Signal(1)
-        self.sample: Signal = Signal(4)
+        self.sck_high: Signal = Signal(1)
 
         m.d.sync += self.phase.eq(~self.phase)
         m.d.comb += self.tick.eq(self.phase)
 
-        with m.If(~self.tick):
-            m.d.sync += self.sample.eq(self.sd_i)
-
-        m.d.comb += self.sck.eq(self.phase & self.clocking)
+        m.d.sync += self.sck_high.eq(~self.phase & self.clocking)
+        m.d.comb += self.sck.eq(self.sck_high)
 
 
     def elaborate_datapath(self, m: Module) -> None:
@@ -154,20 +187,28 @@ class QspiController(Component):
         self.count: Signal = Signal(range(MAX_PERIODS + 1))
         self.cs_assert: Signal = Signal(1)
         self.writing: Signal = Signal(1)
+        self.claimed: Signal = Signal(1)
+        self.driving: Signal = Signal(1)
 
         self.burst_open: Signal = Signal(1)
         self.burst_next: Signal = Signal(16)
-        self.tcem: Signal = Signal(range(self.tcem_periods + 1))
+        self.tcem: Signal = Signal(range(max(self.tcem_presets) + 1))
+        self.tcem_cutoff: Signal = Signal(range(max(self.tcem_presets) + 1))
 
         self.look_valid: Signal = Signal(1)
         self.look_addr: Signal = Signal(16)
         self.look_data: Signal = Signal(8)
         self.serve_look: Signal = Signal(1)
 
+        self.rx_strobe: Signal = Signal(RxNibble)
+        self.delivered: Signal = Signal(RxNibble)
+        self.rx_busy: Signal = Signal(1)
+
         m.d.comb += [
             self.mem_mapped.eq(1),
             self.mem_caps.eq(AccessKind.EXECUTE | AccessKind.WRITE | AccessKind.READ),
-            self.bus_claim.eq(1)
+            self.bus_claim.eq(self.claimed),
+            self.sd_oe.eq(Mux(self.driving, SD_OE_QUAD, SD_OE_NONE))
         ]
 
         self.elaborate_requests(m)
@@ -187,7 +228,7 @@ class QspiController(Component):
             self.read_request.eq(self.mem_request & ~self.mem_write_enable),
             self.write_request.eq(self.mem_request & self.mem_write_enable),
             self.hit_look.eq(self.look_valid & (self.look_addr == self.mem_addr)),
-            self.tcem_ok.eq(self.tcem < (self.tcem_periods - TCEM_MARGIN)),
+            self.tcem_ok.eq(self.tcem < self.tcem_cutoff),
 
             self.burst_resumable.eq(self.burst_open & self.tcem_ok),
             self.hit_burst.eq(self.burst_resumable & (self.burst_next == self.mem_addr)),
@@ -196,6 +237,11 @@ class QspiController(Component):
                 self.tcem_ok & (self.burst_next[0:PAGE_BITS] != (1 << PAGE_BITS) - 1)
             )
         ]
+
+        with m.Switch(self.tcem_preset):
+            for index, periods in enumerate(self.tcem_presets):
+                with m.Case(index):
+                    m.d.comb += self.tcem_cutoff.eq(periods - TCEM_MARGIN)
 
 
     def elaborate_tcem(self, m: Module) -> None:
@@ -218,6 +264,47 @@ class QspiController(Component):
             m.d.sync += self.serve_look.eq(0)
 
 
+    def elaborate_receive(self, m: Module) -> None:
+        stages: list = [self.rx_strobe]
+        for index in range(MAX_READ_DELAY):
+            stage: Signal = Signal(RxNibble, name = f"rx_stage_{index + 1}")
+            m.d.sync += stage.eq(stages[-1])
+            stages.append(stage)
+
+        taken: Signal = Signal(RxNibble)
+        with m.Switch(self.read_delay):
+            for delay in ReadDelay:
+                with m.Case(delay):
+                    arriving: list = [
+                        stage != RxNibble.NONE for stage in stages[1:delay.cycles() + 1]
+                    ]
+                    m.d.comb += [
+                        taken.eq(stages[delay.cycles()]),
+                        self.rx_busy.eq(Cat(self.delivered != RxNibble.NONE, *arriving).any())
+                    ]
+
+        with m.If(taken != RxNibble.NONE):
+            m.d.sync += self.shift_in.eq(Cat(self.sd_i, self.shift_in[0:4]))
+        with m.If((taken == RxNibble.LOW) | (taken == RxNibble.LOW_AHEAD)):
+            m.d.sync += self.delivered.eq(taken)
+        with m.Else():
+            m.d.sync += self.delivered.eq(RxNibble.NONE)
+
+        with m.Switch(self.delivered):
+            with m.Case(RxNibble.LOW):
+                m.d.comb += [self.mem_read_data.eq(self.shift_in), self.mem_ready.eq(1)]
+                m.d.sync += self.burst_next.eq(self.burst_next + 1)
+            with m.Case(RxNibble.LOW_AHEAD):
+                served: Value = self.read_request & (self.mem_addr == self.burst_next)
+                m.d.sync += [
+                    self.look_valid.eq(~served),
+                    self.serve_look.eq(served),
+                    self.look_addr.eq(self.burst_next),
+                    self.look_data.eq(self.shift_in),
+                    self.burst_next.eq(self.burst_next + 1)
+                ]
+
+
     def count_period(self, m: Module) -> Value:
         done: Signal = Signal(1)
         with m.If(self.tick):
@@ -229,7 +316,7 @@ class QspiController(Component):
 
     def drive_quad(self, m: Module, value: Value, following: Value = None) -> Value:
         upcoming: Value = value.word_select((self.count - 2).as_unsigned(), 4)
-        m.d.comb += [self.clocking.eq(1), self.sd_oe.eq(SD_OE_QUAD)]
+        m.d.comb += self.clocking.eq(1)
         with m.If(self.tick):
             with m.If(self.count != 1):
                 m.d.sync += self.out_nibble.eq(upcoming)
@@ -239,15 +326,21 @@ class QspiController(Component):
         return self.count_period(m)
 
 
-    def shift_in_quad(self, m: Module) -> Value:
-        m.d.comb += [self.clocking.eq(1), self.sd_oe.eq(SD_OE_NONE)]
-        with m.If(self.tick):
-            m.d.sync += self.shift_in.eq(self.data_byte())
+    def shift_in_quad(self, m: Module, low: RxNibble) -> Value:
+        m.d.comb += self.clocking.eq(1)
+        with m.If(~self.tick & (self.count == 1)):
+            m.d.comb += self.rx_strobe.eq(low)
+        with m.Elif(~self.tick):
+            m.d.comb += self.rx_strobe.eq(RxNibble.HIGH)
         return self.count_period(m)
 
 
-    def data_byte(self) -> Value:
-        return Cat(self.sample, self.shift_in[0:4])
+    def goto(self, m: Module, state: QspiState) -> None:
+        m.next = state
+        m.d.sync += [
+            self.claimed.eq(state != QspiState.BUS_RELEASED),
+            self.driving.eq(state in DRIVING_STATES)
+        ]
 
 
     def start_frame(self, m: Module, opcode: QspiCmd) -> None:
@@ -260,29 +353,28 @@ class QspiController(Component):
                 self.cs_assert.eq(1),
                 self.writing.eq(opcode == QspiCmd.WRITE)
             ]
-            m.next = QspiState.CMD
+            self.goto(m, QspiState.CMD)
 
 
     def close_burst(self, m: Module) -> None:
         m.d.sync += [self.cs_assert.eq(0), self.burst_open.eq(0)]
-        m.next = QspiState.CLOSE
+        self.goto(m, QspiState.CLOSE)
 
 
     def elaborate_bus_released(self, m: Module) -> None:
-        m.d.comb += self.bus_claim.eq(0)
         m.d.sync += self.look_valid.eq(0)
         with m.If(self.bus_granted):
-            m.next = QspiState.IDLE
+            self.goto(m, QspiState.IDLE)
 
 
     def elaborate_idle(self, m: Module) -> None:
-        with m.If(self.serve_look):
+        with m.If(self.serve_look | self.rx_busy):
             pass
         with m.Elif(~self.bus_granted):
             with m.If(self.burst_open):
                 self.close_burst(m)
             with m.Else():
-                m.next = QspiState.BUS_RELEASED
+                self.goto(m, QspiState.BUS_RELEASED)
         with m.Elif(self.read_request & self.hit_look):
             m.d.sync += [self.look_valid.eq(0), self.serve_look.eq(1)]
         with m.Elif(~self.tick):
@@ -292,7 +384,7 @@ class QspiController(Component):
             self.start_frame(m, QspiCmd.WRITE)
         with m.Elif(self.read_request & self.hit_burst):
             m.d.sync += self.count.eq(BYTE_PERIODS)
-            m.next = QspiState.READ_DATA
+            self.goto(m, QspiState.READ_DATA)
         with m.Elif(self.read_request):
             m.d.sync += self.look_valid.eq(0)
             self.start_frame(m, QspiCmd.FAST_READ)
@@ -300,12 +392,12 @@ class QspiController(Component):
             self.close_burst(m)
         with m.Elif(self.burst_resumable & ~self.look_valid):
             m.d.sync += self.count.eq(BYTE_PERIODS)
-            m.next = QspiState.LOOKAHEAD
+            self.goto(m, QspiState.LOOKAHEAD)
 
 
     def elaborate_close(self, m: Module) -> None:
         with m.If(self.tick):
-            m.next = QspiState.IDLE
+            self.goto(m, QspiState.IDLE)
 
 
     def elaborate_cmd(self, m: Module) -> None:
@@ -315,51 +407,39 @@ class QspiController(Component):
                 self.count.eq(ADDR_PERIODS),
                 self.burst_next.eq(self.mem_addr)
             ]
-            m.next = QspiState.ADDR
+            self.goto(m, QspiState.ADDR)
 
 
     def elaborate_addr(self, m: Module) -> None:
         with m.If(self.drive_quad(m, Cat(self.mem_addr, C(0, 8)), self.mem_write_data[4:8])):
             with m.If(self.writing):
                 m.d.sync += self.count.eq(BYTE_PERIODS)
-                m.next = QspiState.WRITE_DATA
+                self.goto(m, QspiState.WRITE_DATA)
             with m.Else():
                 m.d.sync += self.count.eq(WAIT_PERIODS)
-                m.next = QspiState.WAIT
+                self.goto(m, QspiState.WAIT)
 
 
     def elaborate_wait(self, m: Module) -> None:
-        m.d.comb += [self.clocking.eq(1), self.sd_oe.eq(SD_OE_NONE)]
+        m.d.comb += self.clocking.eq(1)
         with m.If(self.count_period(m)):
             m.d.sync += self.count.eq(BYTE_PERIODS)
-            m.next = QspiState.READ_DATA
+            self.goto(m, QspiState.READ_DATA)
 
 
     def elaborate_read_data(self, m: Module) -> None:
-        with m.If(self.shift_in_quad(m)):
-            m.d.comb += [self.mem_read_data.eq(self.data_byte()), self.mem_ready.eq(1)]
-            m.d.sync += self.burst_next.eq(self.burst_next + 1)
+        with m.If(self.shift_in_quad(m, RxNibble.LOW)):
             with m.If(self.burst_extendable):
                 m.d.sync += [self.burst_open.eq(1), self.count.eq(BYTE_PERIODS)]
-                m.next = QspiState.LOOKAHEAD
+                self.goto(m, QspiState.LOOKAHEAD)
             with m.Else():
                 self.close_burst(m)
 
 
     def elaborate_lookahead(self, m: Module) -> None:
-        served: Signal = Signal(1)
-
-        with m.If(self.shift_in_quad(m)):
-            m.d.comb += served.eq(self.read_request & (self.mem_addr == self.burst_next))
-            m.d.sync += [
-                self.look_valid.eq(~served),
-                self.serve_look.eq(served),
-                self.look_addr.eq(self.burst_next),
-                self.look_data.eq(self.data_byte()),
-                self.burst_next.eq(self.burst_next + 1)
-            ]
+        with m.If(self.shift_in_quad(m, RxNibble.LOW_AHEAD)):
             with m.If(self.burst_extendable):
-                m.next = QspiState.IDLE
+                self.goto(m, QspiState.IDLE)
             with m.Else():
                 self.close_burst(m)
 

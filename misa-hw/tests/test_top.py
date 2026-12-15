@@ -1,13 +1,13 @@
 from pytest import fixture, mark, raises
 
 from misa_hw.grammar import CmpFlag, CntxtField, GpReg, Op
-from misa_hw.qspi_controller import READ_FRAME_PERIODS, TCEM_MARGIN
+from misa_hw.qspi_controller import ReadDelay
 from misa_hw.tt_um_misa import DiagView
 
 from compare import DivergenceError, check_lengths, format_divergence, lockstep
 from generators import DEFAULT_EXTNS
 from memory import FixedLatency, MemMap, memmap_hole
-from pmod import Phase, PmodDevice, QpiDevice, Transaction
+from pmod import ALL_LINES, Phase, PmodDevice, QpiDevice, Transaction
 from programs import (
     PROGRAM_BASE, RESET_VECTOR, alu_inst, block_image, bringup_image, cause_kind, cause_status,
     expect_finish, halt_inst, jmp_inst, load_inst, set_inst
@@ -43,6 +43,14 @@ RESET_CYCLES: int = 6
 RESET_SWEEP: tuple = tuple(range(150, 1800, 165))
 
 MEMORY_STATUS_CLAIM_BIT: int = 6
+
+SETTING_RUNS: tuple = (
+    (ReadDelay.ONE, 0, 0),
+    (ReadDelay.ONE, 2, 1),
+    (ReadDelay.TWO, 3, 2),
+    (ReadDelay.THREE, 1, 3),
+    (ReadDelay.ZERO, 3, 0)
+)
 
 
 @fixture(scope = "module")
@@ -82,11 +90,15 @@ def test_inttest_takes_an_interrupt_from_ui_in(top: TopTarget, spec: SpecDriver,
     expect_finish("inttest", codes["INTTEST_SUCCESS"], states, codes)
 
 
-def test_a_shorter_tcem_still_runs_in_lockstep(spec: SpecDriver, everything: MemMap,
-                                               codes: dict) -> None:
-    shortest: TopTarget = TopTarget(READ_FRAME_PERIODS + TCEM_MARGIN)
-    states: list = lockstep(shortest, spec, bringup_image("synctest"), everything,
-                            steps = STEP_LIMIT, extns = DEFAULT_EXTNS)
+@mark.parametrize("read_delay, tcem_preset, round_trip", SETTING_RUNS,
+                  ids = lambda value: value.name if (isinstance(value, ReadDelay)) else str(value))
+def test_every_memory_setting_runs_in_lockstep(spec: SpecDriver, everything: MemMap, codes: dict,
+                                               read_delay: ReadDelay, tcem_preset: int,
+                                               round_trip: int) -> None:
+    board: Board = Board(read_delay = read_delay, tcem_preset = tcem_preset)
+    states: list = lockstep(TopTarget(round_trip = round_trip), spec, bringup_image("synctest"),
+                            everything, steps = STEP_LIMIT, extns = DEFAULT_EXTNS,
+                            run_options = {"board": board})
     expect_finish("synctest", codes["SYNCTEST_SUCCESS"], states, codes)
 
 
@@ -225,6 +237,40 @@ def test_taking_the_bus_away_is_invisible_to_the_program(top: TopTarget, spec: S
     expect_finish("synctest", codes["SYNCTEST_SUCCESS"], states, codes)
 
 
+class HostDrivesTheDataLines(HostTakesTheBus):
+
+    def __init__(self, at: int) -> None:
+        super().__init__(at)
+        self.latched: set = set()
+
+
+    def host_sd(self) -> int:
+        if (self.phase == "holding"):
+            return self.settings() ^ ALL_LINES
+        return super().host_sd()
+
+
+    def cycle(self, run: TopRun) -> None:
+        super().cycle(run)
+        self.latched.add(run.ctx.get(run.top.settings))
+
+
+def test_the_settings_ignore_the_data_lines_outside_reset(top: TopTarget, spec: SpecDriver,
+                                                         everything: MemMap, codes: dict) -> None:
+    board: HostDrivesTheDataLines = HostDrivesTheDataLines(TAKE_AT_BOUNDARY)
+    states: list = lockstep(top, spec, bringup_image("synctest"), everything,
+                            steps = STEP_LIMIT, extns = DEFAULT_EXTNS,
+                            run_options = {"board": board})
+
+    assert board.phase == "done", f"the host never got the bus back (it ended {board.phase})"
+    assert board.latched == {board.settings()}, (
+        f"the settings latched at power-up were {board.settings():#06b}, and the run saw "
+        f"{sorted(board.latched)} after the host drove {board.settings() ^ ALL_LINES:#06b} on the "
+        f"data lines while it held the bus"
+    )
+    expect_finish("synctest", codes["SYNCTEST_SUCCESS"], states, codes)
+
+
 def flag_poll_image() -> bytes:
     loop: int = PROGRAM_BASE + 8
     words: tuple = (
@@ -311,6 +357,42 @@ class HostResetsTheDesign(PinTrace):
             self.since = run.cycles
             self.phase = "done"
             self.record(run)
+
+
+class HostResetsWithNewSettings(HostResetsTheDesign):
+
+    def __init__(self, at: int, read_delay: ReadDelay, tcem_preset: int) -> None:
+        super().__init__(at = at)
+        self.next_settings: tuple = (read_delay, tcem_preset)
+        self.latched: list = []
+
+
+    def cycle(self, run: TopRun) -> None:
+        super().cycle(run)
+        if (self.phase == "resetting"):
+            self.read_delay, self.tcem_preset = self.next_settings
+        self.latched.append((self.phase, run.ctx.get(run.top.settings)))
+
+
+def test_a_reset_latches_the_settings_the_host_drives(top: TopTarget, spec: SpecDriver,
+                                                      everything: MemMap, codes: dict) -> None:
+    board: HostResetsWithNewSettings = HostResetsWithNewSettings(RESET_SWEEP[0], ReadDelay.ZERO, 0)
+    before: int = board.settings()
+    result: RunResult = top.run(bringup_image("synctest"), None, STEP_LIMIT, (), everything,
+                                reset_extns = DEFAULT_EXTNS, board = board, allow_aborts = True)
+
+    assert board.phase == "done", "synctest halted before the reset"
+    after: int = board.settings()
+    assert before != after
+    assert {value for phase, value in board.latched if (phase == "running")} == {before}
+    assert {value for phase, value in board.latched if (phase == "done")} == {after}, (
+        f"after a reset with {after:#06b} on the data lines, the run saw "
+        f"{sorted({value for phase, value in board.latched if (phase == 'done')})} latched"
+    )
+    oracle_states: list = spec.q0(board.image, everything, DEFAULT_EXTNS, steps = STEP_LIMIT,
+                                  trace = True)
+    match_trace(oracle_states, result, "after a reset that changed the memory settings")
+    expect_finish("synctest", codes["SYNCTEST_SUCCESS"], result.states, codes)
 
 
 @mark.parametrize("during", [Phase.WRITE, Phase.READ], ids = lambda phase: str(phase))

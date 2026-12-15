@@ -1,3 +1,4 @@
+from collections import deque
 from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
 from random import Random
@@ -252,9 +253,11 @@ class PmodBus:
 
 
     def __init__(self, devices: dict, max_select: int = None, min_deselect: int = 1,
-                 allow_aborts: bool = False, seed: int = 0) -> None:
+                 allow_aborts: bool = False, round_trip: int = 0, seed: int = 0) -> None:
         if (set(devices) != set(PmodDevice)):
             raise ValueError(f"the Pmod carries {sorted(PmodDevice)}, not {sorted(devices)}")
+        if (round_trip < 0):
+            raise ValueError(f"a round trip of {round_trip} cycles would return a level early")
         self.devices: dict = dict(devices)
         self.max_select: int = max_select
         self.min_deselect: int = min_deselect
@@ -268,6 +271,7 @@ class PmodBus:
         self.last_sck: int = 0
         self.last_sd_out: int = 0
         self.last_sd_oe: int = 0
+        self.returning: deque = deque([0] * round_trip)
 
 
     @classmethod
@@ -329,7 +333,8 @@ class PmodBus:
         self.last_sd_out = sd_out
         self.last_sd_oe = sd_oe
         self.cycle += 1
-        return level
+        self.returning.append(level)
+        return self.returning.popleft()
 
 
     def _start(self, device: QpiDevice, sck: int) -> None:

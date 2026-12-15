@@ -48,8 +48,8 @@ The following pytest markers are also available:
 | `test_random.py` | Fills memory with random bytes and a valid vector table. |
 | `test_weighted.py` | Generates structured random programs from a set of profiles, each with a valid prologue, body, and epilogue. |
 | `test_interrupts.py` | Tests the interrupt pin edge detection, the `CNTXT.PendIr` latching, interrupt masking, and the interrupt entry and return. |
-| `test_qspi.py` | Tests `QspiController` alone with the QSPI Pmod model. Tests reads, writes, bursts, page boundaries, tCEM, the byte prefetch buffer, chip selects, and handing the bus to the host and back. Every cycle also checks that `mem_ready` never answers a request in the cycle it is raised. |
-| `test_top.py` | Runs `TtUmMisa` with the QSPI Pmod model. Tests bringup programs, the interrupt pin, the Pmod pinout, the diagnostic views, the bus handover, and resets in the middle of a transaction and at a sweep of cycles. After each reset the program is checked against `misa-spec`, and the pins against a run from power-up with the same memory. |
+| `test_qspi.py` | Tests `QspiController` alone with the QSPI Pmod model. Tests reads, writes, bursts, page boundaries, every tCEM preset, every read delay against every modelled round trip, the byte prefetch buffer, chip selects, and handing the bus to the host and back. Every cycle also checks that `mem_ready` never answers a request in the cycle it is raised. |
+| `test_top.py` | Runs `TtUmMisa` with the QSPI Pmod model. Tests bringup programs, every memory setting, the settings latched in reset, the interrupt pin, the Pmod pinout, the diagnostic views, the bus handover, and resets in the middle of a transaction and at a sweep of cycles. After each reset the program is checked against `misa-spec`, and the pins against a run from power-up with the same memory. |
 
 ### `test_units` Reference Model
 
@@ -60,8 +60,8 @@ reference model written from the ISA manual.
 ### `test_sweep` and `test_pairs` Seeds
 
 Executing one instruction from the canonical reset state is unlikely to catch many bugs, since the
-reset state is highly normal. Instead, the following initial/seed states are provided for the
-one- and two-instruction sweep test campaigns:
+reset state is highly normal. Instead, the following initial/seed states are provided for the one-
+and two-instruction sweep test campaigns:
 
 | Seed | State |
 |------|---------------------------------------------------------------------------------|
@@ -81,8 +81,8 @@ The bringup programs in `programs/bringup` are written in MISA assembly, assembl
 toolchain, and are ultimately intended to be run on real hardware. Each one is run two ways:
 
 1. In lockstep against `misa-spec` from reset to check for mid-program divergences.
-2. Run in only the testbench (without `misa-spec`) to check that the extended status of `CAUSE`
-   is the correct macro code emitted by the program on successful execution.
+2. Run in only the testbench (without `misa-spec`) to check that the extended status of `CAUSE` is
+   the correct macro code emitted by the program on successful execution.
    
 Each program is run with both the minimal set of `EXTNS` that it requires, and will all extensions
 enabled.
@@ -137,5 +137,7 @@ APS6404L-3SQR PSRAM chips.
 
 The model skips some low-level hardware details, like the setup process required to initialize the
 memory chips and put them in quad/burst mode. It assumes that setup has been done, including the
-flash's Set Read Parameters (`C0h`) command, which changes its QPI Fast Read from the default 2 dummy
-clocks to the 4 wait cycles that the controller uses. Nanosecond-level timing is also not modelled.
+flash's Set Read Parameters (`C0h`) command, which changes its QPI Fast Read from the default 2
+dummy clocks to the 4 wait cycles that the controller uses. Nanosecond-level timing is also not
+modelled, but the memory model can respond with an integer number of delay cycles (to simulate
+pad-level propogation delay).
