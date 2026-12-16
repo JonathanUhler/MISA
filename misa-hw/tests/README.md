@@ -52,6 +52,7 @@ The following pytest markers are also available:
 | `test_interrupts.py` | Tests the interrupt pin edge detection, the `CNTXT.PendIr` latching, interrupt masking, and the interrupt entry and return. |
 | `test_qspi.py` | Tests `QspiController` alone with the QSPI Pmod model. Tests reads, writes, bursts, page boundaries, every tCEM preset, every read delay against every modelled round trip, the byte prefetch buffer, chip selects, and handing the bus to the host and back. Every cycle also checks that `mem_ready` never answers a request in the cycle it is raised. |
 | `test_top.py` | Runs `TtUmMisa` with the QSPI Pmod model. Tests bringup programs, every memory setting, the settings latched in reset, the interrupt pin, the Pmod pinout, the diagnostic views, the bus handover, and resets in the middle of a transaction and at a sweep of cycles. After each reset the program is checked against `misa-spec`, and the pins against a run from power-up with the same memory. |
+| `test_export.py` | Tests `misa_hw.export`, which generates the misa-tt Verilog and the board constants. |
 | `test_cpi.py` | Diagnostics which run `TtUmMisa` with the QSPI Pmod model at every combination of tCEM preset and read delay to derive estimated cycle counts for instruction execution, traps, and context enters/exits. |
 
 ### `test_units` Reference Model

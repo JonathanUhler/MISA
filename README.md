@@ -34,13 +34,24 @@ Building the MISA toolchain requires:
 - Lake 5.0.0 or later
 - A recent Lean compiler
 - Python 3.11 or later
-- Amaranth (with Yosys)
+
+Elaborating to the `misa-tt` submodule additionally requires:
+
+- A recent OSS CAD Suite installation
+
+All necessary Python packages (including `misa-cli` and `misa-hw` themselves) will be installed into
+a local virtual environment when the project is built.
 
 Typing `make` in the root directory of the cloned repository will build the toolchain, `misa-spec`
-functional model, and set up a Python virtual environment with the toolchain and hardware installed.
+functional model, and set up the Python virtual environment with the toolchain and hardware
+installed.
 
 Run `make test` to run the hardware tests. Refer to `misa-hw/tests/README.md` for more information
 about the testing methodology.
+
+After activating the OSS CAD Suite environment, run `make tt` to elaborate the Amaranth design into
+the `misa-tt` submodule and create `misa-tt/docs/info.md` for the Tiny Tapeout datasheet. The
+generated values can be checked for consistency with `make tt-check`.
 
 ## Usage
 

@@ -1,3 +1,5 @@
+from enum import StrEnum
+
 from amaranth import C, Cat, ClockDomain, ClockSignal, Module, Mux, ResetSignal, Signal, Value
 from amaranth.lib.cdc import FFSynchronizer
 from amaranth.lib.enum import IntEnum
@@ -23,6 +25,10 @@ UI_BUS_GRANTED: int = 1
 UI_DEVICE_SELECT: slice = slice(2, 4)
 UI_VIEW: slice = slice(4, 7)
 
+DEVICE_SELECT_DECODE: tuple = (
+    ChipSelect.RAM_A, ChipSelect.RAM_B, ChipSelect.FLASH, ChipSelect.RAM_A
+)
+
 
 class DiagView(IntEnum, shape = 3):
     CORE_STATUS   = 0
@@ -33,6 +39,23 @@ class DiagView(IntEnum, shape = 3):
     PC_HI         = 5
     FAULT_LO      = 6
     FAULT_HI      = 7
+
+
+class ViewField(StrEnum):
+    CORE_STATE    = "CORE_STATE"
+    IN_SC         = "IN_SC"
+    IN_IR         = "IN_IR"
+    PEND_IR       = "PEND_IR"
+    CAUSE_LO      = "CAUSE_LO"
+    CAUSE_HI      = "CAUSE_HI"
+    QSPI_STATE    = "QSPI_STATE"
+    DEVICE_SELECT = "DEVICE_SELECT"
+    BUS_CLAIM     = "BUS_CLAIM"
+    RING          = "RING"
+    PC_LO         = "PC_LO"
+    PC_HI         = "PC_HI"
+    FAULT_LO      = "FAULT_LO"
+    FAULT_HI      = "FAULT_HI"
 
 
 class TtUmMisa(Component):
@@ -117,9 +140,7 @@ class TtUmMisa(Component):
 
     def elaborate_pmod(self, m: Module) -> None:
         with m.Switch(self.ui_in[UI_DEVICE_SELECT]):
-            for code, selected in enumerate((
-                ChipSelect.RAM_A, ChipSelect.RAM_B, ChipSelect.FLASH, ChipSelect.RAM_A
-            )):
+            for code, selected in enumerate(DEVICE_SELECT_DECODE):
                 with m.Case(code):
                     m.d.comb += self.qspi_controller.device_select.eq(selected)
 
@@ -140,29 +161,36 @@ class TtUmMisa(Component):
         ]
 
 
-    def elaborate_views(self, m: Module) -> None:
-        views: dict = {
-            DiagView.CORE_STATUS: Cat(
-                self.misa_core.state_data,
-                self.misa_core.cntxt_data[CntxtField.IN_SC.bit_index()],
-                self.misa_core.cntxt_data[CntxtField.IN_IR.bit_index()],
-                self.misa_core.cntxt_data[CntxtField.PEND_IR.bit_index()]
+    def view_fields(self) -> dict:
+        core: MisaCore = self.misa_core
+        qspi: QspiController = self.qspi_controller
+        return {
+            DiagView.CORE_STATUS: (
+                (ViewField.CORE_STATE, core.state_data),
+                (ViewField.IN_SC, core.cntxt_data[CntxtField.IN_SC.bit_index()]),
+                (ViewField.IN_IR, core.cntxt_data[CntxtField.IN_IR.bit_index()]),
+                (ViewField.PEND_IR, core.cntxt_data[CntxtField.PEND_IR.bit_index()])
             ),
-            DiagView.CAUSE_LO: self.misa_core.cause_data[0:8],
-            DiagView.CAUSE_HI: self.misa_core.cause_data[8:16],
-            DiagView.MEMORY_STATUS: Cat(
-                self.qspi_controller.state_data,
-                self.qspi_controller.device_select,
-                self.qspi_controller.bus_claim,
-                self.misa_core.cntxt_data[CntxtField.RING.bit_index()]
+            DiagView.CAUSE_LO: ((ViewField.CAUSE_LO, core.cause_data[0:8]),),
+            DiagView.CAUSE_HI: ((ViewField.CAUSE_HI, core.cause_data[8:16]),),
+            DiagView.MEMORY_STATUS: (
+                (ViewField.QSPI_STATE, qspi.state_data),
+                (ViewField.DEVICE_SELECT, qspi.device_select),
+                (ViewField.BUS_CLAIM, qspi.bus_claim),
+                (ViewField.RING, core.cntxt_data[CntxtField.RING.bit_index()])
             ),
-            DiagView.PC_LO: self.misa_core.pc_data[0:8],
-            DiagView.PC_HI: self.misa_core.pc_data[8:16],
-            DiagView.FAULT_LO: self.misa_core.fault_data[0:8],
-            DiagView.FAULT_HI: self.misa_core.fault_data[8:16]
+            DiagView.PC_LO: ((ViewField.PC_LO, core.pc_data[0:8]),),
+            DiagView.PC_HI: ((ViewField.PC_HI, core.pc_data[8:16]),),
+            DiagView.FAULT_LO: ((ViewField.FAULT_LO, core.fault_data[0:8]),),
+            DiagView.FAULT_HI: ((ViewField.FAULT_HI, core.fault_data[8:16]),)
         }
 
+
+    def elaborate_views(self, m: Module) -> None:
         with m.Switch(self.ui_in[UI_VIEW]):
-            for view, value in views.items():
+            for view, fields in self.view_fields().items():
+                value: Value = Cat(*[field_value for _, field_value in fields])
+                assert len(value) == len(self.uo_out), \
+                    f"TtUmMisa: view {view.name} is {len(value)} bits, not {len(self.uo_out)}"
                 with m.Case(view):
                     m.d.comb += self.uo_out.eq(value)
