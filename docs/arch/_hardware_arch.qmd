@@ -166,6 +166,7 @@ Memory bus interactions are described more in the next subsection.
 | `mem_write_data` | 8 | Out | The data to write to `mem_addr` if `mem_write_enable` is high when `mem_request` is set high. |
 | `mem_write_enable` | 1 | Out | Whether the memory transaction when `mem_request` is set high shall be a write.  |
 | `mem_request` | 1 | Out | Whether a memory transaction on `mem_addr` is being requested on the current cycle.  |
+| `mem_fetch` | 1 | Out | Whether the memory transaction when `mem_request` is set high is an instruction fetch.  |
 | `cause_data` | 16 | Out | The current value of the `CAUSE` special register.  |
 | `fault_data` | 16 | Out | The current value of the `FAULT` special register.  |
 | `cntxt_data` | 16 | Out | The current value of the `CNTXT` special register, including the live `PendIr`.  |
@@ -275,6 +276,7 @@ not served).
 | `mem_write_data` | 8 | In | The byte to write, when `mem_write_enable` is high.  |
 | `mem_write_enable`| 1 | In | Whether the requested transaction is a write.  |
 | `mem_request` | 1 | In | Whether a transaction is being requested on the current cycle.  |
+| `mem_fetch` | 1 | In | Whether the requested transaction is an instruction fetch, which allows the controller to prefetch.  |
 | `sd_i` | 4 | In | The sampled state of the four Pmod data lines.  |
 | `bus_granted` | 1 | In | Whether the host has granted the memory device bus to the controller.  |
 | `device_select` | 2 | In | Which memory device to address, as a `ChipSelect` encoding.  |
@@ -309,6 +311,14 @@ from the core are addressed with a minimum of one cycle of latency (i.e. never i
 that the request was made). This includes requests served by the single-byte prefetch buffer in the
 memory controller, which takes one cycle when the controller is idle. A request for the byte the
 buffer is still fetching is answered one cycle after that fetch completes.
+
+The controller only reads ahead of the core after serving an instruction fetch (with `mem_fetch`
+set) or a read of the vector table at `0xFFF0 - 0xFFFF`. After those reads it keeps the burst open
+and reads the next byte into the prefetch buffer, which serves `FETCH_HI` after `FETCH_LO`, the
+next `FETCH_LO` while the core decodes and executes, and `VECTOR_HI` after `VECTOR_LO`. Every other
+read, including every `LD` outside the vector table, is sent as its own frame which reads exactly
+one byte and then closes. A data read served from the prefetch buffer also closes the burst,
+rather than letting the controller read the byte after it.
 
 The controller does not copy a request into internal registers before sending it. While it sends the
 command, address, and write data, it reads `mem_addr` and `mem_write_data` one nibble ahead into a

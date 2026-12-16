@@ -25,6 +25,7 @@ mem_read_accepted = {
         {"name": "clk",              "wave": "p.|..."},
         {"name": "mem_addr",         "wave": "x=|.x."},
         {"name": "mem_write_enable", "wave": "x0|.x."},
+        {"name": "mem_fetch",        "wave": "x=|.x."},
         {"name": "mem_write_data",   "wave": "x.|..."},
         {"name": "mem_request",      "wave": "01|.0."},
         {"name": "mem_ready",        "wave": "0.|10."},
@@ -36,9 +37,10 @@ SVG(wavedrom.render(json.dumps(mem_read_accepted)).tostring())
 ```
 
 The core begins a read transaction by setting `mem_addr` with the absolute read address, clearing
-`mem_write_enable`, and setting `mem_request` in the same cycle. The controller takes zero or more
-cycles to respond, during which the core cannot change the controller inputs. The controller
-responds to the transaction by setting `mem_ready` for exactly one cycle, and setting
+`mem_write_enable`, setting `mem_fetch` if the read is an instruction fetch (`FETCH_LO` or
+`FETCH_HI`) and clearing it otherwise, and setting `mem_request` in the same cycle. The controller
+takes zero or more cycles to respond, during which the core cannot change the controller inputs. The
+controller responds to the transaction by setting `mem_ready` for exactly one cycle, and setting
 `mem_read_data` with the requested byte in that same cycle. `mem_read_data` is only valid while
 `mem_ready` is set. The core copies the byte on the clock edge that ends that cycle and leaves the
 state that made the request, which ends the transaction. The controller clears `mem_ready` on that
@@ -68,6 +70,7 @@ mem_write_accepted = {
         {"name": "clk",              "wave": "p.|..."},
         {"name": "mem_addr",         "wave": "x=|.x."},
         {"name": "mem_write_enable", "wave": "x1|.x."},
+        {"name": "mem_fetch",        "wave": "x0|.x."},
         {"name": "mem_write_data",   "wave": "x=|.x."},
         {"name": "mem_request",      "wave": "01|.0."},
         {"name": "mem_ready",        "wave": "0.|10."},
@@ -79,12 +82,12 @@ SVG(wavedrom.render(json.dumps(mem_write_accepted)).tostring())
 ```
 
 The core begins a write transaction by setting `mem_addr` and `mem_write_data` with the desired
-values, setting `mem_write_enable`, and setting `mem_request`. Like read transactions, the
-controller inputs are all set in the same cycle, and must not change until the transaction is
-complete. The controller sets `mem_ready` for exactly one cycle once it no longer needs `mem_addr`
-and `mem_write_data`, because the core may change them in the next cycle. No read data is
-returned. As with a read, the core leaves the state that made the request on the clock edge that
-ends the `mem_ready` cycle.
+values, setting `mem_write_enable`, clearing `mem_fetch`, and setting `mem_request`. Like read
+transactions, the controller inputs are all set in the same cycle, and must not change until the
+transaction is complete. The controller sets `mem_ready` for exactly one cycle once it no longer
+needs `mem_addr` and `mem_write_data`, because the core may change them in the next cycle. No read
+data is returned. As with a read, the core leaves the state that made the request on the clock edge
+that ends the `mem_ready` cycle.
 
 `QspiController` sets `mem_ready` in the cycle that it clocks the last nibble of the byte out to the
 memory device. The device does not acknowledge writes, so `mem_ready` does not confirm that the
@@ -96,10 +99,11 @@ The core checks a write for faults in the same way as a read.
 
 When the state after a transaction also accesses memory, the core does not clear `mem_request`
 between the two transactions. Instead, in the cycle after `mem_ready`, it simply sets the next
-transaction's `mem_addr`, `mem_write_enable`, and (for writes) `mem_write_data`. The diagram below
-shows a store of the byte D to address A in `EXECUTE_ST`, followed by both bytes of the next
-instruction fetch from addresses B and C in `FETCH_LO` and `FETCH_HI`. `mem_request` only clears
-after the third transaction, because the core then moves to `DECODE`, which does not access memory.
+transaction's `mem_addr`, `mem_write_enable`, `mem_fetch`, and (for writes) `mem_write_data`. The
+diagram below shows a store of the byte D to address A in `EXECUTE_ST`, followed by both bytes of
+the next instruction fetch from addresses B and C in `FETCH_LO` and `FETCH_HI`. `mem_request` only
+clears after the third transaction, because the core then moves to `DECODE`, which does not access
+memory.
 
 ```{python}
 #| echo: false
@@ -113,6 +117,7 @@ mem_back_to_back = {
          "data": ["EXECUTE_ST", "FETCH_LO", "FETCH_HI"]},
         {"name": "mem_addr",         "wave": "x=|.=|.=|.x.", "data": ["A", "B", "C"]},
         {"name": "mem_write_enable", "wave": "x1|.0|..|.x."},
+        {"name": "mem_fetch",        "wave": "x0|.1|..|.x."},
         {"name": "mem_write_data",   "wave": "x=|.x|..|...", "data": ["D"]},
         {"name": "mem_request",      "wave": "01|..|..|.0."},
         {"name": "mem_ready",        "wave": "0.|10|10|10."},

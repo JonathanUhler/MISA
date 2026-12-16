@@ -11,7 +11,8 @@ from .csr_reg_file import CsrRegFile
 from .decoder_unit import DecoderUnit
 from .gp_reg_file import GpRegFile
 from .grammar import (
-    AccessKind, CmpFlag, CntxtField, CsrReg, Extn, FaultKind, GpReg, OverflowKind, Op
+    AccessKind, CmpFlag, CntxtField, CsrReg, Extn, FaultKind, GpReg, OverflowKind, Op,
+    in_vector_table
 )
 from .init import CoreInit
 
@@ -93,6 +94,7 @@ class MisaCore(Component):
     mem_write_data: Out(8)
     mem_write_enable: Out(1)
     mem_request: Out(1)
+    mem_fetch: Out(1)
     cause_data: Out(16)
     fault_data: Out(16)
     pc_data: Out(16)
@@ -339,9 +341,12 @@ class MisaCore(Component):
             & ~(self.csr_reg_file.mpu_caps & self.access_kind).any()
         )
         vector_write: Value = \
-            (self.access_kind == AccessKind.WRITE) & (self.mem_addr[4:16] == 0xFFF)
+            (self.access_kind == AccessKind.WRITE) & in_vector_table(self.mem_addr)
 
-        m.d.comb += self.csr_reg_file.mpu_query_addr.eq(self.mem_addr)
+        m.d.comb += [
+            self.csr_reg_file.mpu_query_addr.eq(self.mem_addr),
+            self.mem_fetch.eq(self.access_kind == AccessKind.EXECUTE)
+        ]
         with m.If(self.access_kind.any()):
             # Privileged access
             with m.If(mpu_denied):
