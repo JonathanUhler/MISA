@@ -1,12 +1,14 @@
 from dataclasses import dataclass
+import gc
 from random import Random
 from typing import ClassVar
 
 from amaranth.sim import Simulator
-from pytest import mark
+from pytest import mark, raises
 
 from misa_hw.qspi_controller import (
-    READ_FRAME_PERIODS, TCEM_MARGIN, TCEM_PERIODS, ChipSelect, QspiController
+    MAX_READ_DELAY, READ_FRAME_PERIODS, TCEM_MARGIN, TCEM_PRESETS, ChipSelect, QspiController,
+    ReadDelay
 )
 
 from memory import MEMORY_SIZE
@@ -20,7 +22,10 @@ DEVICES: dict = {
 }
 
 MIN_TCEM_PERIODS: int = READ_FRAME_PERIODS + TCEM_MARGIN
-TCEM_SETTINGS: tuple = (MIN_TCEM_PERIODS, 24, 32, TCEM_PERIODS)
+TCEM_PRESET_INDICES: tuple = tuple(range(len(TCEM_PRESETS)))
+DEFAULT_TCEM_PRESET: int = TCEM_PRESETS.index(48)
+
+ROUND_TRIPS: tuple = tuple(range(MAX_READ_DELAY + 1))
 
 PREFETCH_GAP: int = 8
 LONG_IDLE: int = 120
@@ -60,11 +65,15 @@ class QspiBench:
     REQUEST_LIMIT: ClassVar[int] = 1024
 
 
-    def __init__(self, images: dict = None, tcem_periods: int = TCEM_PERIODS,
+    def __init__(self, images: dict = None, tcem_preset: int = DEFAULT_TCEM_PRESET,
+                 read_delay: ReadDelay = ReadDelay.ONE, round_trip: int = 0,
                  device: ChipSelect = ChipSelect.RAM_A, seed: int = 0) -> None:
-        self.controller: QspiController = QspiController(tcem_periods)
+        self.controller: QspiController = QspiController()
         self.pmod: PmodBus = PmodBus.with_images(images or {}, seed = seed,
-                                                 max_select = 2 * tcem_periods)
+                                                 max_select = 2 * TCEM_PRESETS[tcem_preset],
+                                                 round_trip = round_trip)
+        self.tcem_preset: int = tcem_preset
+        self.read_delay: ReadDelay = read_delay
         self.device: ChipSelect = device
         self.granted: bool = True
         self.served: list = []
@@ -76,6 +85,8 @@ class QspiBench:
         simulator.add_clock(1e-6)
 
         async def bench(ctx: object) -> None:
+            ctx.set(self.controller.tcem_preset, self.tcem_preset)
+            ctx.set(self.controller.read_delay, self.read_delay)
             for item in script:
                 if (isinstance(item, Request)):
                     await self._request(ctx, item)
@@ -254,8 +265,15 @@ def test_a_burst_is_closed_at_every_page_boundary() -> None:
     )
 
 
-@mark.parametrize("tcem_periods", TCEM_SETTINGS, ids = lambda periods: f"tcem{periods}")
-def test_chip_select_never_outlasts_tcem(tcem_periods: int) -> None:
+def round_trips_for(delay: ReadDelay) -> tuple:
+    return tuple(trip for trip in (delay.cycles() - 1, delay.cycles()) if (trip >= 0))
+
+
+@mark.parametrize("read_delay", (ReadDelay.ZERO, ReadDelay.THREE),
+                  ids = lambda delay: f"delay{delay.cycles()}")
+@mark.parametrize("tcem_preset", TCEM_PRESET_INDICES,
+                  ids = lambda index: f"tcem{TCEM_PRESETS[index]}")
+def test_chip_select_never_outlasts_tcem(tcem_preset: int, read_delay: ReadDelay) -> None:
     held: dict = images()
     script: list = []
     for offset in range(240):
@@ -263,15 +281,60 @@ def test_chip_select_never_outlasts_tcem(tcem_periods: int) -> None:
         if (offset % 60 == 59):
             script.append(Request(0x2000 + offset + 1, gap = LONG_IDLE))
 
-    bench: QspiBench = QspiBench(held, tcem_periods = tcem_periods)
+    bench: QspiBench = QspiBench(held, tcem_preset = tcem_preset, read_delay = read_delay,
+                                 round_trip = read_delay.cycles())
     served: list = bench.run(tuple(script))
+    periods: int = TCEM_PRESETS[tcem_preset]
 
     assert [entry.data for entry in served] == [held[PmodDevice.RAM_A][request.addr]
                                                 for request in script]
-    assert bench.pmod.longest_select <= 2 * tcem_periods
-    if (tcem_periods > MIN_TCEM_PERIODS):
+    assert bench.pmod.longest_select <= 2 * periods
+    if (periods > MIN_TCEM_PERIODS):
         assert max(len(entry.data) for entry in bench.pmod.transactions()) > 1, \
             "no burst ever served a second byte, so the tCEM limit was never approached"
+
+
+def window_script() -> tuple:
+    sequential: tuple = tuple(Request(0x0300 + offset, gap = offset % 3) for offset in range(12))
+    return sequential + (
+        Request(0x7FFE), Request(PSRAM_PAGE_SIZE - 2), Request(PSRAM_PAGE_SIZE - 1),
+        Request(PSRAM_PAGE_SIZE), Request(0x0300, gap = PREFETCH_GAP)
+    )
+
+
+@mark.parametrize("round_trip", ROUND_TRIPS, ids = lambda cycles: f"trip{cycles}")
+@mark.parametrize("read_delay", list(ReadDelay), ids = lambda delay: f"delay{delay.cycles()}")
+def test_each_read_delay_reads_correctly_only_inside_its_window(read_delay: ReadDelay,
+                                                                round_trip: int) -> None:
+    held: dict = images()
+    script: tuple = window_script()
+    served: list = QspiBench(held, read_delay = read_delay, round_trip = round_trip).run(script)
+
+    correct: list = [entry.data == held[PmodDevice.RAM_A][entry.request.addr] for entry in served]
+    if (round_trip in round_trips_for(read_delay)):
+        assert all(correct), (
+            f"a read delay of {read_delay.cycles()} cycles returned the wrong byte for "
+            f"{correct.count(False)} of {len(correct)} reads across a {round_trip} cycle round "
+            f"trip, which it should cover"
+        )
+    else:
+        assert correct.count(True) < len(correct) // 2, (
+            f"a read delay of {read_delay.cycles()} cycles returned {correct.count(True)} of "
+            f"{len(correct)} bytes correctly across a {round_trip} cycle round trip, which it "
+            f"should sample outside of"
+        )
+
+
+@mark.parametrize("presets, problem", [
+    ((18, 48, 100), "selects one of 4"),
+    ((MIN_TCEM_PERIODS - 1, 48, 100, 200), f"cannot hold the {READ_FRAME_PERIODS} period read")
+], ids = ["three-presets", "too-short"])
+@mark.filterwarnings("ignore::amaranth.hdl.UnusedElaboratable")
+def test_the_controller_refuses_a_tcem_table_it_cannot_honour(presets: tuple,
+                                                              problem: str) -> None:
+    with raises(ValueError, match = problem):
+        QspiController(presets)
+    gc.collect()
 
 
 def test_a_write_replaces_a_prefetched_byte() -> None:
@@ -428,7 +491,11 @@ def test_a_random_access_stream_matches_a_shadow_memory(campaign_seed: int) -> N
     rng: Random = Random(campaign_seed)
     held: dict = images(campaign_seed)
     script: tuple = random_script(rng)
-    tcem_periods: int = rng.choice(TCEM_SETTINGS)
+    tcem_preset: int = rng.choice(TCEM_PRESET_INDICES)
+    read_delay: ReadDelay = rng.choice(list(ReadDelay))
+    round_trip: int = rng.choice(round_trips_for(read_delay))
 
-    served: list = QspiBench(held, tcem_periods = tcem_periods, seed = campaign_seed).run(script)
-    check_stream(script, served, held, f"seed {campaign_seed}, tcem {tcem_periods}")
+    served: list = QspiBench(held, tcem_preset = tcem_preset, read_delay = read_delay,
+                             round_trip = round_trip, seed = campaign_seed).run(script)
+    check_stream(script, served, held, f"seed {campaign_seed}, tcem {TCEM_PRESETS[tcem_preset]}, "
+                                       f"delay {read_delay.cycles()}, trip {round_trip}")

@@ -1,4 +1,4 @@
-from amaranth import C, Cat, ClockDomain, ClockSignal, Module, Mux, ResetSignal, Value
+from amaranth import C, Cat, ClockDomain, ClockSignal, Module, Mux, ResetSignal, Signal, Value
 from amaranth.lib.cdc import FFSynchronizer
 from amaranth.lib.enum import IntEnum
 from amaranth.lib.wiring import Component, In, Out
@@ -6,13 +6,17 @@ from amaranth.lib.wiring import Component, In, Out
 from .grammar import CntxtField
 from .init import CoreInit
 from .misa_core import MisaCore
-from .qspi_controller import TCEM_PERIODS, ChipSelect, QspiController
+from .qspi_controller import TCEM_PRESETS, ChipSelect, QspiController
 
 
 # These are a property of the Pmod's architecture/PCB, and cannot be chosen.
 UIO_SCK: int = 3
 UIO_SD: tuple = (1, 2, 4, 5)
 UIO_CS: dict = {ChipSelect.FLASH: 0, ChipSelect.RAM_A: 6, ChipSelect.RAM_B: 7}
+
+# Fields of the memory settings, which are latched from SD3:SD0 while rst_n is low.
+SETTING_READ_DELAY: slice = slice(0, 2)
+SETTING_TCEM_PRESET: slice = slice(2, 4)
 
 UI_INTERRUPT: int = 0
 UI_BUS_GRANTED: int = 1
@@ -45,9 +49,9 @@ class TtUmMisa(Component):
 
 
     def __init__(self, init_data: CoreInit = None, reset_extns: int = None,
-                 tcem_periods: int = TCEM_PERIODS):
+                 tcem_presets: tuple = TCEM_PRESETS):
         self.misa_core: MisaCore = MisaCore(init_data, reset_extns)
-        self.qspi_controller: QspiController = QspiController(tcem_periods)
+        self.qspi_controller: QspiController = QspiController(tcem_presets)
         super().__init__()
 
 
@@ -60,6 +64,7 @@ class TtUmMisa(Component):
         m.submodules.qspi_controller = self.qspi_controller
 
         self.elaborate_memory_bus(m)
+        self.elaborate_settings(m)
         self.elaborate_pmod(m)
         self.elaborate_views(m)
 
@@ -94,6 +99,21 @@ class TtUmMisa(Component):
         )
 
 
+    def sd_lines(self) -> Value:
+        return Cat(*[self.uio_in[pin] for pin in UIO_SD])
+
+
+    def elaborate_settings(self, m: Module) -> None:
+        self.settings: Signal = Signal(len(UIO_SD), reset_less = True)
+        with m.If(~self.rst_n):
+            m.d.sync += self.settings.eq(self.sd_lines())
+
+        m.d.comb += [
+            self.qspi_controller.read_delay.eq(self.settings[SETTING_READ_DELAY]),
+            self.qspi_controller.tcem_preset.eq(self.settings[SETTING_TCEM_PRESET])
+        ]
+
+
     def elaborate_pmod(self, m: Module) -> None:
         with m.Switch(self.ui_in[UI_DEVICE_SELECT]):
             for code, selected in enumerate((
@@ -115,7 +135,7 @@ class TtUmMisa(Component):
         m.d.comb += [
             self.uio_out.eq(Cat(*value)),
             self.uio_oe.eq(Mux(self.qspi_controller.bus_claim, Cat(*drive), 0)),
-            self.qspi_controller.sd_i.eq(Cat(*[self.uio_in[pin] for pin in UIO_SD]))
+            self.qspi_controller.sd_i.eq(self.sd_lines())
         ]
 
 

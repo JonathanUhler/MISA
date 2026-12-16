@@ -9,18 +9,18 @@ from misa_hw.grammar import (
 )
 
 from compare import (
-    Directed, EVERYTHING, describe_cause, expect_fault, expect_no_fault, handler_index, state_at
+    Directed, EVERYTHING, expect_fault, expect_no_fault, handler_index, state_at
 )
 from generators import (
-    DEFAULT_EXTNS, HANDLER_BASE, ILLEGAL_WORD, INTERRUPT_BASE, SYSCALL_BASE, USER_MODE,
-    USER_MODE_WORDS, USER_PAGE_REGION, directed_image
+    DEFAULT_EXTNS, HANDLER_BASE, ILLEGAL_WORD, INTERRUPT_BASE, RETI_WORD, RETS_WORD, SYSCALL_BASE,
+    USER_MODE, USER_MODE_WORDS, USER_PAGE_REGION, directed_image
 )
 from memory import (
     CAPS_READ, CAPS_RWX, CAPS_WRITE, MEMORY_SIZE, MemMap, memmap_hole, memmap_with
 )
 from programs import (
-    FAULT_VECTOR, INTERRUPT_VECTOR, PAGE_SIZE, PROGRAM_BASE, RESET_VECTOR, SYSCALL_VECTOR,
-    VECTOR_TABLE_LO, addr_of, alu_inst, cause_kind, cause_reserved, cause_reason, cause_status,
+    FAULT_VECTOR, PAGE_SIZE, PROGRAM_BASE, RESET_VECTOR, SYSCALL_VECTOR,
+    VECTOR_TABLE_LO, addr_of, alu_inst, cause_reserved, cause_reason, cause_status,
     cause_type, cause_word, csr_write_words, flags_word, halt_inst, jal_inst, jmp_csr_inst,
     jmp_inst, load_inst, mpu_pages, mpu_region, rrc_inst, rsr_inst, set_inst, store_inst,
     syscall_inst, wsr_inst
@@ -29,7 +29,6 @@ from state import (
     CSR_WRITE_MASKS, MisaState, RESERVED_CSRS, USER_READABLE_CSRS, USER_WRITABLE_CSRS,
     cntxt_merge, cntxt_write_mask
 )
-from target import RunResult
 
 
 pytestmark: MarkDecorator = mark.subset
@@ -1909,8 +1908,6 @@ def test_rst_05_the_program_counter_is_read_from_the_reset_vector_last(
 
 
 CONTEXT_EXTENSIONS: int = Extn.SYSCALL | Extn.INTERRUPT | Extn.PRIVILEGE
-RETI_WORD: int = jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RETIR)
-RETS_WORD: int = jmp_csr_inst(CmpFlag.ALWAYS, CsrReg.RETSC)
 ALL_EXTNS: range = range(1 << len(Extn))
 
 

@@ -7,7 +7,7 @@ from amaranth.sim import Simulator
 
 from misa_hw.init import CoreInit
 from misa_hw.misa_core import CORE_STATE_CODES, CoreState, MisaCore
-from misa_hw.qspi_controller import TCEM_PERIODS
+from misa_hw.qspi_controller import TCEM_PRESETS, ReadDelay
 from misa_hw.tt_um_misa import TtUmMisa
 
 from memory import MemMap, MemoryBfm, MemoryLatency
@@ -25,6 +25,8 @@ DEFAULT_MAX_CYCLES: int = 1 << 20
 INT_PIN_LEAD: int = 2
 
 INT_PIN_FIRST: int = 1
+
+POWER_UP_RESET_CYCLES: int = 4
 
 
 @dataclass(frozen = True)
@@ -354,12 +356,17 @@ class Board:
     DEVICE_CODES: ClassVar[dict] = {
         PmodDevice.RAM_A: 0b00, PmodDevice.RAM_B: 0b01, PmodDevice.FLASH: 0b10
     }
+    SETTING_READ_DELAY_SHIFT: ClassVar[int] = 0
+    SETTING_TCEM_PRESET_SHIFT: ClassVar[int] = 2
 
 
-    def __init__(self, device: PmodDevice = PmodDevice.RAM_A, device_code: int = None) -> None:
+    def __init__(self, device: PmodDevice = PmodDevice.RAM_A, device_code: int = None,
+                 read_delay: ReadDelay = ReadDelay.ONE, tcem_preset: int = 1) -> None:
         self.device: PmodDevice = device
         self.device_code: int = self.DEVICE_CODES[device] if (device_code is None) \
             else device_code
+        self.read_delay: ReadDelay = read_delay
+        self.tcem_preset: int = tcem_preset
         self.granted: bool = True
         self.view: int = 0
         self.reset: bool = False
@@ -369,6 +376,15 @@ class Board:
     def ui_in(self) -> int:
         return (self.interrupt << self.UI_INTERRUPT) | (int(self.granted) << self.UI_BUS_GRANTED) \
             | (self.device_code << self.UI_DEVICE_SHIFT) | (self.view << self.UI_VIEW_SHIFT)
+
+
+    def settings(self) -> int:
+        return (self.read_delay << self.SETTING_READ_DELAY_SHIFT) \
+            | (self.tcem_preset << self.SETTING_TCEM_PRESET_SHIFT)
+
+
+    def host_sd(self) -> int:
+        return self.settings() if (self.reset) else None
 
 
     def cycle(self, run: "TopRun") -> None:
@@ -438,21 +454,21 @@ class TopTarget(Target):
     name: str = "top"
 
 
-    def __init__(self, tcem_periods: int = TCEM_PERIODS) -> None:
-        self.tcem_periods: int = tcem_periods
+    def __init__(self, tcem_presets: tuple = TCEM_PRESETS, round_trip: int = 0) -> None:
+        self.tcem_presets: tuple = tuple(tcem_presets)
+        self.round_trip: int = round_trip
         self.builds: int = 0
         self._cache: dict = {}
         self._context: _TopRunContext = None
 
 
-    @property
-    def max_select(self) -> int:
-        return 2 * self.tcem_periods
+    def max_select(self, board: Board) -> int:
+        return 2 * self.tcem_presets[board.tcem_preset]
 
 
     def _build(self, init: CoreInit, reset_extns: int) -> tuple:
         self.builds += 1
-        top: TtUmMisa = TtUmMisa(init, reset_extns, self.tcem_periods)
+        top: TtUmMisa = TtUmMisa(init, reset_extns, self.tcem_presets)
         simulator: Simulator = Simulator(top)
 
         async def drive(ctx: object) -> None:
@@ -472,13 +488,14 @@ class TopTarget(Target):
         pin: PinDriver = context.pin
         run: TopRun = TopRun(ctx, top, context)
         probe: PackedView = PackedView((top.misa_core.state_data, top.misa_core.boundary_data))
+        await self._power_up(ctx, top, board)
         pin.anchor(None, 0)
         run.apply()
 
         while (True):
             board.cycle(run)
             run.apply()
-            self._step_pmod(ctx, top, pmod)
+            self._step_pmod(ctx, top, pmod, board)
 
             state, boundary = probe.unpack(ctx.get(probe.value))
             memory: bytes = None
@@ -510,13 +527,35 @@ class TopTarget(Target):
                 )
                 return
 
-            ctx.set(top.clk, 1)
-            await ctx.delay(TOP_HALF_PERIOD)
-            ctx.set(top.clk, 0)
-            await ctx.delay(TOP_HALF_PERIOD)
+            await self._clock(ctx, top)
 
 
-    def _step_pmod(self, ctx: object, top: TtUmMisa, pmod: PmodBus) -> None:
+    async def _clock(self, ctx: object, top: TtUmMisa) -> None:
+        ctx.set(top.clk, 1)
+        await ctx.delay(TOP_HALF_PERIOD)
+        ctx.set(top.clk, 0)
+        await ctx.delay(TOP_HALF_PERIOD)
+
+
+    async def _power_up(self, ctx: object, top: TtUmMisa, board: Board) -> None:
+        ctx.set(top.rst_n, 0)
+        ctx.set(top.ui_in, board.ui_in() & ~(1 << board.UI_BUS_GRANTED))
+        released: dict = {name: 1 for name in PmodDevice}
+        ctx.set(top.uio_in, self._pin_levels(released, 0, board.settings()))
+        for _ in range(POWER_UP_RESET_CYCLES):
+            await self._clock(ctx, top)
+
+
+    def _pin_levels(self, cs_n: dict, sck: int, sd: int) -> int:
+        levels: int = sck << PmodBus.SCK_PIN
+        for name, pin in PmodBus.CS_PINS.items():
+            levels |= cs_n[name] << pin
+        for bit, pin in enumerate(PmodBus.SD_PINS):
+            levels |= ((sd >> bit) & 1) << pin
+        return levels
+
+
+    def _step_pmod(self, ctx: object, top: TtUmMisa, pmod: PmodBus, board: Board) -> None:
         out: int = ctx.get(top.uio_out)
         enable: int = ctx.get(top.uio_oe)
 
@@ -532,13 +571,8 @@ class TopTarget(Target):
             sd_oe |= ((enable >> pin) & 1) << bit
 
         sd_in: int = pmod.step(cs_n, sck, sd_out, sd_oe)
-
-        levels: int = sck << PmodBus.SCK_PIN
-        for name, pin in PmodBus.CS_PINS.items():
-            levels |= cs_n[name] << pin
-        for bit, pin in enumerate(PmodBus.SD_PINS):
-            levels |= ((sd_in >> bit) & 1) << pin
-        ctx.set(top.uio_in, levels)
+        host: int = board.host_sd()
+        ctx.set(top.uio_in, self._pin_levels(cs_n, sck, sd_in if (host is None) else host))
 
 
     def run(self, image: bytes, init: CoreInit, steps: int, pin: tuple,
@@ -556,8 +590,8 @@ class TopTarget(Target):
 
         board = board or Board()
         pmod: PmodBus = PmodBus.with_images(
-            {**(images or {}), board.device: image}, max_select = self.max_select,
-            allow_aborts = allow_aborts
+            {**(images or {}), board.device: image}, max_select = self.max_select(board),
+            allow_aborts = allow_aborts, round_trip = self.round_trip
         )
 
         key: tuple = (reset_extns, None if (init is None) else astuple(init))

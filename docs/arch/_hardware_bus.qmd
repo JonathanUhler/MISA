@@ -1,0 +1,131 @@
+### Memory Bus Architecture
+
+The `MisaCore` state machine relies on a separate memory controller component, and uses a
+controller-agnostic memory handshake to read and write data in single-byte transactions. The process
+for each kind of memory transaction is shown below. In both cases, `MisaCore` is the master that
+initiates memory transactions, and the attached controller responds.
+
+Memory transactions are driven combinationally, and thus only apply for the cycle(s) in which a
+state making a memory transaction is active. Memory-related states in the core will self-loop until
+the memory controller responds to the request.
+
+Two of the memory usage faults, "Unmapped address" and "Invalid access", describe the properties of
+memory itself, but those fault conditions are still determined by the core based on what information
+it's given by the memory controller.
+
+#### Memory Read Diagram
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+import json
+mem_read_accepted = {
+    "signal": [
+        {"name": "clk",              "wave": "p.|..."},
+        {"name": "mem_addr",         "wave": "x=|.x."},
+        {"name": "mem_write_enable", "wave": "x0|.x."},
+        {"name": "mem_write_data",   "wave": "x.|..."},
+        {"name": "mem_request",      "wave": "01|.0."},
+        {"name": "mem_ready",        "wave": "0.|10."},
+        {"name": "mem_read_data",    "wave": "x.|=x."},
+    ],
+    "config": {"hscale": 1},
+}
+SVG(wavedrom.render(json.dumps(mem_read_accepted)).tostring())
+```
+
+The core begins a read transaction by setting `mem_addr` with the absolute read address, clearing
+`mem_write_enable`, and setting `mem_request` in the same cycle. The controller takes zero or more
+cycles to respond, during which the core cannot change the controller inputs. The controller
+responds to the transaction by setting `mem_ready` for exactly one cycle, and setting
+`mem_read_data` with the requested byte in that same cycle. `mem_read_data` is only valid while
+`mem_ready` is set. The core copies the byte on the clock edge that ends that cycle and leaves the
+state that made the request, which ends the transaction. The controller clears `mem_ready` on that
+same edge (after having set it for a single cycle) without necessarily waiting for `mem_request` to
+clear.
+
+The diagram shows a read whose following state does not access memory, so `mem_request` happens to
+also clear after the transaction. When the following state does access memory, `mem_request` stays
+set, as shown in the multi-transaction diagram below.
+
+The core checks each memory access for faults in the same cycle that it sets `mem_addr`, using the
+`mem_mapped` and `mem_caps` signals from the controller. If the access faults, the core never sets
+`mem_request`, and instead begins handling the fault at the end of that cycle instead, so the
+controller sees `mem_addr` for one cycle without a request. Because `mem_request` depends on
+`mem_mapped` and `mem_caps`, the controller must set them from `mem_addr` alone, whether or not a
+request is actual made.
+
+#### Memory Write Diagram
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+import json
+mem_write_accepted = {
+    "signal": [
+        {"name": "clk",              "wave": "p.|..."},
+        {"name": "mem_addr",         "wave": "x=|.x."},
+        {"name": "mem_write_enable", "wave": "x1|.x."},
+        {"name": "mem_write_data",   "wave": "x=|.x."},
+        {"name": "mem_request",      "wave": "01|.0."},
+        {"name": "mem_ready",        "wave": "0.|10."},
+        {"name": "mem_read_data",    "wave": "x.|..."},
+    ],
+    "config": {"hscale": 1},
+}
+SVG(wavedrom.render(json.dumps(mem_write_accepted)).tostring())
+```
+
+The core begins a write transaction by setting `mem_addr` and `mem_write_data` with the desired
+values, setting `mem_write_enable`, and setting `mem_request`. Like read transactions, the
+controller inputs are all set in the same cycle, and must not change until the transaction is
+complete. The controller sets `mem_ready` for exactly one cycle once it no longer needs `mem_addr`
+and `mem_write_data`, because the core may change them in the next cycle. No read data is
+returned. As with a read, the core leaves the state that made the request on the clock edge that
+ends the `mem_ready` cycle.
+
+`QspiController` sets `mem_ready` in the cycle that it clocks the last nibble of the byte out to the
+memory device. The device does not acknowledge writes, so `mem_ready` does not confirm that the
+write succeeded, but does confirm that it was at least attempted by the controller.
+
+The core checks a write for faults in the same way as a read.
+
+#### Multi-Transaction Diagram
+
+When the state after a transaction also accesses memory, the core does not clear `mem_request`
+between the two transactions. Instead, in the cycle after `mem_ready`, it simply sets the next
+transaction's `mem_addr`, `mem_write_enable`, and (for writes) `mem_write_data`. The diagram below
+shows a store of the byte D to address A in `EXECUTE_ST`, followed by both bytes of the next
+instruction fetch from addresses B and C in `FETCH_LO` and `FETCH_HI`. `mem_request` only clears
+after the third transaction, because the core then moves to `DECODE`, which does not access memory.
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+import json
+mem_back_to_back = {
+    "signal": [
+        {"name": "clk",              "wave": "p.|..|..|..."},
+        {"name": "core state",       "wave": "x3|.4|.5|.x.",
+         "data": ["EXECUTE_ST", "FETCH_LO", "FETCH_HI"]},
+        {"name": "mem_addr",         "wave": "x=|.=|.=|.x.", "data": ["A", "B", "C"]},
+        {"name": "mem_write_enable", "wave": "x1|.0|..|.x."},
+        {"name": "mem_write_data",   "wave": "x=|.x|..|...", "data": ["D"]},
+        {"name": "mem_request",      "wave": "01|..|..|.0."},
+        {"name": "mem_ready",        "wave": "0.|10|10|10."},
+        {"name": "mem_read_data",    "wave": "x.|..|=x|=x.", "data": ["M[B]", "M[C]"]},
+    ],
+    "config": {"hscale": 1},
+}
+SVG(wavedrom.render(json.dumps(mem_back_to_back)).tostring())
+```
+
+#### External Memory Bus
+
+The description above covers the internal bus shared by the core and on-die memory controller. A
+separate bus protocol is used by the controller to interface with the external memory device. For
+more information on that bus, refer to the `QspiController` architecture overview and the boot
+process for how the memory device is programmed and granted to the QSPI controller.

@@ -1,0 +1,212 @@
+### Tiny Tapeout Pin Assignments
+
+The bidirectional pins are entirely consumed by the Pmod, whose pinout is fixed by the board. Note
+that the data lines are not contiguous (SD2 and SD3 sit above the clock rather than beside SD0 and
+SD1):
+
+| Pin | Pmod Signal | Driver |
+|-----------|--------------|------------------------------|
+| `uio[0]` | CS0, flash | `cs_n[ChipSelect.FLASH]` |
+| `uio[1]` | SD0 | `sd_o[0]` / `sd_i[0]` |
+| `uio[2]` | SD1 | `sd_o[1]` / `sd_i[1]` |
+| `uio[3]` | SCK | `sck` |
+| `uio[4]` | SD2 | `sd_o[2]` / `sd_i[2]` |
+| `uio[5]` | SD3 | `sd_o[3]` / `sd_i[3]` |
+| `uio[6]` | CS1, RAM A | `cs_n[ChipSelect.RAM_A]` |
+| `uio[7]` | CS2, RAM B | `cs_n[ChipSelect.RAM_B]` |
+
+The input-only pins are used for interrupt requests, the bus grant, selecting the Pmod device to
+address, and a selector for which diagnostic view appears on the output-only pins:
+
+| Pin | Purpose |
+|-------------|------------------------------------------------------------------------------------|
+| `ui_in[0]` | The active-high interrupt request.  |
+| `ui_in[1]` | The memory device bus grant, described under Memory Device Ownership above.  |
+| `ui_in[3:2]`| The memory device to address: 00 = RAM A, 01 = RAM B, 10 = flash, 11 = RAM A (again).  |
+| `ui_in[6:4]`| Which diagnostic view to present on `uo_out`.  |
+| `ui_in[7]` | Reserved.  |
+
+#### Memory Settings
+
+While `rst_n` is low, the data lines carry the memory settings instead, which `TtUmMisa` latches:
+
+| Lines | Setting |
+|-----------|----------------------------------------------------------------|
+| SD1:SD0 | `read_delay`, encoded as described under Read Sampling.  |
+| SD3:SD2 | `tcem_preset`, encoded as described under tCEM Presets.  |
+
+Leaving every data line low selects a one clock read delay and the 18 period tCEM preset, which work
+at any clock from 4.5 MHz up to the limit of the Tiny Tapeout pads, at the cost of performance.
+
+#### Diagnostic Views
+
+`uo_out` is one byte of a view selected by `ui_in[6:4]`.
+
+**`CORE_STATUS`**: Information about the core's state machine state and contexts.
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        {"name": "core state", "bits": 5},
+        {"name": "CNTXT.InSc", "bits": 1},
+        {"name": "CNTXT.InIr", "bits": 1},
+        {"name": "CNTXT.PendIr", "bits": 1}
+    ],
+    "config": {"bits": 8}
+})).tostring())
+```
+
+**`CAUSE_LO`**: The low byte of the `CAUSE` register.
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        {"name": "CAUSE.Reason", "bits": 3},
+        {"name": "CAUSE.Type", "bits": 3},
+        {"name": "CAUSE.Reserved", "bits": 2}
+    ],
+    "config": {"bits": 8}
+})).tostring())
+```
+
+**`CAUSE_HI`**: The high byte of the `CAUSE` register.
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        {"name": "CAUSE.Extended status", "bits": 8}
+    ],
+    "config": {"bits": 8}
+})).tostring())
+```
+
+**`MEMORY_STATUS`**: Information about the memory controller, and the raw `CNTXT.Ring` bit.
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        {"name": "qspi state", "bits": 4},
+        {"name": "device select", "bits": 2},
+        {"name": "bus claim", "bits": 1},
+        {"name": "CNTXT.Ring", "bits": 1}
+    ],
+    "config": {"bits": 8}
+})).tostring())
+```
+
+**`PC_LO`**: The low byte of the program counter.
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        {"name": "PC (low byte)", "bits": 8}
+    ],
+    "config": {"bits": 8}
+})).tostring())
+```
+
+**`PC_HI`**: The high byte of the program counter.
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        {"name": "PC (high byte)", "bits": 8}
+    ],
+    "config": {"bits": 8}
+})).tostring())
+```
+
+**`FAULT_LO`**: The low byte of the `FAULT` register.
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        {"name": "FAULT (low byte)", "bits": 8}
+    ],
+    "config": {"bits": 8}
+})).tostring())
+```
+
+**`FAULT_HI`**: The high byte of the `FAULT` register.
+
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        {"name": "FAULT (high byte)", "bits": 8}
+    ],
+    "config": {"bits": 8}
+})).tostring())
+```
+
+The state fields for the core and memory controller report raw state encodings. Amaranth does not
+accept an int enumeration for `FSM`, and may auto-assign encodings in unexpected ways. The encodings
+are fixed by `CORE_STATE_CODES` and `QSPI_STATE_CODES` respectively. An assertion checks that each
+table enumerates every state of its machine correctly. Yosys synthesis also preserves these
+encodings.
+
+`MisaCore.state_data`:
+
+| Code | State |
+|------|----------|
+| 0 | `VECTOR_LO` |
+| 1 | `VECTOR_HI` |
+| 2 | `FETCH_LO` |
+| 3 | `FETCH_HI` |
+| 4 | `DECODE` |
+| 5 | `EXECUTE_ALU` |
+| 6 | `EXECUTE_SET` |
+| 7 | `EXECUTE_LD` |
+| 8 | `EXECUTE_LD_STK` |
+| 9 | `EXECUTE_ST_DATA` |
+| 10 | `EXECUTE_ST` |
+| 11 | `EXECUTE_ST_STK` |
+| 12 | `EXECUTE_RSR_HI` |
+| 13 | `EXECUTE_RSR_LO` |
+| 14 | `EXECUTE_WSR` |
+| 15 | `EXECUTE_BRANCH` |
+| 16 | `EXECUTE_JMP_CSR` |
+| 17 | `EXECUTE_RETIR_HI` |
+| 18 | `EXECUTE_RETIR_LO` |
+| 19 | `EXECUTE_HALT` |
+| 20 | `HALTED` |
+| 21 | `TRAP_LINK` |
+| 22 | `TRAP_ENTER` |
+
+
+`QspiController.state_data`:
+
+| Code | State |
+|------|----------------|
+| 0 | `BUS_RELEASED` |
+| 1 | `IDLE` |
+| 2 | `CLOSE` |
+| 3 | `CMD` |
+| 4 | `ADDR` |
+| 5 | `WAIT` |
+| 6 | `READ_DATA` |
+| 7 | `LOOKAHEAD` |
+| 8 | `WRITE_DATA` |
