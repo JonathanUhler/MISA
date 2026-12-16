@@ -9,8 +9,8 @@ from generators import DEFAULT_EXTNS
 from memory import FixedLatency, MemMap, memmap_hole
 from pmod import ALL_LINES, Phase, PmodDevice, QpiDevice, Transaction
 from programs import (
-    PROGRAM_BASE, RESET_VECTOR, alu_inst, block_image, bringup_image, cause_kind, cause_status,
-    expect_finish, halt_inst, jmp_inst, load_inst, set_inst
+    PROGRAM_BASE, RESET_VECTOR, VECTOR_TABLE_LO, alu_inst, block_image, bringup_image, cause_kind,
+    cause_status, expect_finish, halt_inst, jmp_inst, load_inst, set_inst
 )
 from spec import SpecDriver
 from state import MisaState
@@ -43,6 +43,9 @@ RESET_CYCLES: int = 6
 RESET_SWEEP: tuple = tuple(range(150, 1800, 165))
 
 MEMORY_STATUS_CLAIM_BIT: int = 6
+
+DATA_READS: tuple = (0x0200, 0x8010, VECTOR_TABLE_LO - 1)
+VECTOR_TABLE_READ: int = VECTOR_TABLE_LO + 4
 
 SETTING_RUNS: tuple = (
     (ReadDelay.ONE, 0, 0),
@@ -125,6 +128,42 @@ def test_the_flash_device_select_reaches_the_flash(top: TopTarget, everything: M
 
     expect_finish("firsttest", codes["FIRSTTEST_SUCCESS"], result.states, codes)
     assert {entry.device for entry in result.pmod.transactions()} == {PmodDevice.FLASH}
+
+
+def data_read_image(addrs: tuple) -> bytes:
+    words: list = []
+    for addr in addrs:
+        words += [
+            set_inst(GpReg.RA, addr >> 8), set_inst(GpReg.RB, addr & 0xFF),
+            load_inst(GpReg.RC, GpReg.RA, 0)
+        ]
+    words.append(halt_inst())
+    return block_image({PROGRAM_BASE: tuple(words)}, vectors = {RESET_VECTOR: PROGRAM_BASE})
+
+
+def test_only_fetches_and_vector_table_reads_prefetch_on_the_top(top: TopTarget,
+                                                                 everything: MemMap) -> None:
+    result: RunResult = top.run(data_read_image(DATA_READS + (VECTOR_TABLE_READ,)), None,
+                                STEP_LIMIT, (), everything, reset_extns = DEFAULT_EXTNS)
+    assert result.states[-1].halted, "the data read program did not run to its halt"
+    frames: list = [entry for entry in result.pmod.transactions() if (not entry.write)]
+
+    def covering(addr: int) -> list:
+        return [entry for entry in frames
+                if (entry.address <= addr < entry.address + len(entry.data))]
+
+    for addr in DATA_READS:
+        assert [(entry.address, len(entry.data)) for entry in covering(addr)] == [(addr, 1)], (
+            f"the LD of {addr:#06x} should be sent as one frame reading only its own byte, and "
+            f"was sent as {[entry.describe() for entry in covering(addr)]}"
+        )
+    for addr, label in ((VECTOR_TABLE_READ, "the LD"), (RESET_VECTOR, "the reset vector read")):
+        assert [(entry.address, len(entry.data)) for entry in covering(addr)] == [(addr, 2)], (
+            f"{label} of {addr:#06x} is in the vector table, so it should prefetch the byte after "
+            f"it, and was sent as {[entry.describe() for entry in covering(addr)]}"
+        )
+    assert len(covering(PROGRAM_BASE)[0].data) > 2, \
+        "the first instruction fetches did not continue one burst"
 
 
 class ViewChecker(Board):

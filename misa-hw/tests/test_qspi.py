@@ -13,6 +13,7 @@ from misa_hw.qspi_controller import (
 
 from memory import MEMORY_SIZE
 from pmod import PSRAM_PAGE_SIZE, PmodBus, PmodDevice, Transaction
+from programs import RESET_VECTOR, VECTOR_TABLE_LO
 
 
 DEVICES: dict = {
@@ -39,6 +40,7 @@ class Request:
     write: bool = False
     data: int = 0x00
     gap: int = 0
+    fetch: bool = False
 
 
 @dataclass(frozen = True)
@@ -153,6 +155,7 @@ class QspiBench:
             ctx.set(controller.mem_addr, request.addr)
             ctx.set(controller.mem_write_enable, int(request.write))
             ctx.set(controller.mem_write_data, request.data)
+            ctx.set(controller.mem_fetch, int(request.fetch))
 
 
     def _response(self, ctx: object) -> tuple:
@@ -165,7 +168,8 @@ class QspiBench:
             return Request(self.cycle % MEMORY_SIZE)
         if (self.cycle % 2):
             return None
-        return Request(request.addr ^ 0xFFFF, not request.write, request.data ^ 0xFF)
+        return Request(request.addr ^ 0xFFFF, not request.write, request.data ^ 0xFF,
+                       fetch = not request.fetch)
 
 
     async def _cycle(self, ctx: object, request: Request) -> tuple:
@@ -238,15 +242,15 @@ def test_a_write_lands_in_the_ram_and_reads_back(addr: int) -> None:
     assert served[1].data == value
 
 
-def test_sequential_reads_continue_one_burst() -> None:
+def test_sequential_fetches_continue_one_burst() -> None:
     held: dict = images()
     bench: QspiBench = QspiBench(held)
-    served: list = bench.run(tuple(Request(0x0100 + offset) for offset in range(8)))
+    served: list = bench.run(tuple(Request(0x0100 + offset, fetch = True) for offset in range(8)))
 
     assert [entry.data for entry in served] == list(held[PmodDevice.RAM_A][0x0100:0x0108])
     frames: list = reads(bench.pmod.transactions())
     assert len(frames) == 1, (
-        f"eight sequential reads took {len(frames)} frames, where a burst inside one page and "
+        f"eight sequential fetches took {len(frames)} frames, where a burst inside one page and "
         f"well under tCEM can serve them all with one command and address"
     )
 
@@ -255,7 +259,7 @@ def test_a_burst_is_closed_at_every_page_boundary() -> None:
     held: dict = images()
     bench: QspiBench = QspiBench(held)
     first: int = PSRAM_PAGE_SIZE - 6
-    served: list = bench.run(tuple(Request(first + offset) for offset in range(12)))
+    served: list = bench.run(tuple(Request(first + offset, fetch = True) for offset in range(12)))
 
     assert [entry.data for entry in served] == list(held[PmodDevice.RAM_A][first:first + 12])
     opening: Transaction = covering(reads(bench.pmod.transactions()), first)
@@ -277,9 +281,9 @@ def test_chip_select_never_outlasts_tcem(tcem_preset: int, read_delay: ReadDelay
     held: dict = images()
     script: list = []
     for offset in range(240):
-        script.append(Request(0x2000 + offset, gap = offset % 7))
+        script.append(Request(0x2000 + offset, gap = offset % 7, fetch = True))
         if (offset % 60 == 59):
-            script.append(Request(0x2000 + offset + 1, gap = LONG_IDLE))
+            script.append(Request(0x2000 + offset + 1, gap = LONG_IDLE, fetch = True))
 
     bench: QspiBench = QspiBench(held, tcem_preset = tcem_preset, read_delay = read_delay,
                                  round_trip = read_delay.cycles())
@@ -295,10 +299,13 @@ def test_chip_select_never_outlasts_tcem(tcem_preset: int, read_delay: ReadDelay
 
 
 def window_script() -> tuple:
-    sequential: tuple = tuple(Request(0x0300 + offset, gap = offset % 3) for offset in range(12))
+    sequential: tuple = tuple(Request(0x0300 + offset, gap = offset % 3, fetch = True)
+                              for offset in range(12))
     return sequential + (
-        Request(0x7FFE), Request(PSRAM_PAGE_SIZE - 2), Request(PSRAM_PAGE_SIZE - 1),
-        Request(PSRAM_PAGE_SIZE), Request(0x0300, gap = PREFETCH_GAP)
+        Request(0x7FFE, fetch = True), Request(PSRAM_PAGE_SIZE - 2, fetch = True),
+        Request(PSRAM_PAGE_SIZE - 1, fetch = True), Request(PSRAM_PAGE_SIZE, fetch = True),
+        Request(0x0300, gap = PREFETCH_GAP, fetch = True), Request(0x5A5A),
+        Request(0x5A5B, gap = PREFETCH_GAP)
     )
 
 
@@ -343,8 +350,8 @@ def test_a_write_replaces_a_prefetched_byte() -> None:
     value: int = held[PmodDevice.RAM_A][target] ^ 0xFF
     bench: QspiBench = QspiBench(held)
     served: list = bench.run((
-        Request(target - 1), Request(target, write = True, data = value, gap = PREFETCH_GAP),
-        Request(target)
+        Request(target - 1, fetch = True),
+        Request(target, write = True, data = value, gap = PREFETCH_GAP), Request(target)
     ))
 
     prefetch: Transaction = covering(reads(bench.pmod.transactions()), target)
@@ -352,10 +359,66 @@ def test_a_write_replaces_a_prefetched_byte() -> None:
     assert served[2].data == value
 
 
+@mark.parametrize("addr, fetch, prefetched", [
+    (0x0100, True, True),
+    (0x0100, False, False),
+    (0x8010, False, False),
+    (VECTOR_TABLE_LO - 1, False, False),
+    (VECTOR_TABLE_LO, False, True),
+    (RESET_VECTOR, False, True)
+], ids = lambda value: str(value) if (isinstance(value, bool)) else f"{value:#06x}")
+def test_only_a_fetch_or_a_vector_table_read_prefetches(addr: int, fetch: bool,
+                                                        prefetched: bool) -> None:
+    held: dict = images()
+    bench: QspiBench = QspiBench(held)
+    served: list = bench.run((Request(addr, fetch = fetch), Request(0x3000, gap = LONG_IDLE)))
+
+    assert served[0].data == held[PmodDevice.RAM_A][addr]
+    frame: Transaction = covering(reads(bench.pmod.transactions()), addr)
+    assert len(frame.data) == (2 if (prefetched) else 1), (
+        f"a {'fetch' if (fetch) else 'data read'} at {addr:#06x} read {len(frame.data)} bytes, "
+        f"where it should {'prefetch the next byte' if (prefetched) else 'read only its own'}"
+    )
+
+
+def test_each_data_read_is_its_own_single_byte_frame() -> None:
+    held: dict = images()
+    first: int = 0x8010
+    script: tuple = tuple(Request(first + offset, gap = gap)
+                          for offset, gap in enumerate((0, 0, 1, PREFETCH_GAP, 5, 0)))
+    bench: QspiBench = QspiBench(held)
+    served: list = bench.run(script)
+
+    assert [entry.data for entry in served] == \
+        list(held[PmodDevice.RAM_A][first:first + len(script)])
+    frames: list = [(entry.address, len(entry.data)) for entry in reads(bench.pmod.transactions())]
+    assert frames == [(request.addr, 1) for request in script], (
+        f"sequential data reads were sent as the frames {frames}, where each should read exactly "
+        f"its own byte so that a read with side effects happens once"
+    )
+
+
+@mark.parametrize("gap", (0, PREFETCH_GAP), ids = ("in-flight", "buffered"))
+def test_a_data_read_of_a_prefetched_byte_reads_no_further(gap: int) -> None:
+    held: dict = images()
+    bench: QspiBench = QspiBench(held)
+    served: list = bench.run((
+        Request(0x0600, fetch = True), Request(0x0601, gap = gap),
+        Request(0x3000, gap = LONG_IDLE)
+    ))
+
+    assert served[1].data == held[PmodDevice.RAM_A][0x0601]
+    assert covering(reads(bench.pmod.transactions()), 0x0602) is None, (
+        "a data read served from the prefetched byte made the controller read the byte after it"
+    )
+
+
 def test_the_burst_closes_before_the_bus_is_let_go() -> None:
     held: dict = images()
     bench: QspiBench = QspiBench(held)
-    served: list = bench.run((Request(0x0040), Release(hold = 10), Request(0x0041)))
+    served: list = bench.run((
+        Request(0x0040, fetch = True), Release(hold = 10), Request(0x0041, fetch = True)
+    ))
 
     assert served[1].data == held[PmodDevice.RAM_A][0x0041]
     assert len(reads(bench.pmod.transactions())) == 2, \
@@ -368,7 +431,7 @@ def test_the_host_can_rewrite_memory_while_it_holds_the_bus() -> None:
     value: int = held[PmodDevice.RAM_A][target] ^ 0x5A
     bench: QspiBench = QspiBench(held)
     served: list = bench.run((
-        Request(target - 1), Request(target - 1, gap = PREFETCH_GAP),
+        Request(target - 1, fetch = True), Request(target - 1, gap = PREFETCH_GAP, fetch = True),
         Release(pokes = ((PmodDevice.RAM_A, target, value),)), Request(target)
     ))
 
@@ -413,8 +476,8 @@ def test_switching_chips_while_released_forgets_the_prefetch() -> None:
     held: dict = images()
     bench: QspiBench = QspiBench(held)
     served: list = bench.run((
-        Request(0x0500), Request(0x0500, gap = PREFETCH_GAP), Release(device = ChipSelect.RAM_B),
-        Request(0x0501)
+        Request(0x0500, fetch = True), Request(0x0500, gap = PREFETCH_GAP, fetch = True),
+        Release(device = ChipSelect.RAM_B), Request(0x0501)
     ))
 
     assert served[2].device == PmodDevice.RAM_B
@@ -429,11 +492,11 @@ def random_script(rng: Random) -> tuple:
         gap: int = rng.choice((0, 0, 0, 1, 2, 5, PREFETCH_GAP, 30))
         if (roll < 0.55):
             addr = (addr + 1) % MEMORY_SIZE
-            script.append(Request(addr, gap = gap))
+            script.append(Request(addr, gap = gap, fetch = rng.random() < 0.7))
         elif (roll < 0.70):
             edge: int = rng.randrange(MEMORY_SIZE // PSRAM_PAGE_SIZE) * PSRAM_PAGE_SIZE - 2
             addr = rng.choice((rng.randrange(MEMORY_SIZE), edge % MEMORY_SIZE))
-            script.append(Request(addr, gap = gap))
+            script.append(Request(addr, gap = gap, fetch = rng.random() < 0.5))
         elif (roll < 0.92):
             near: int = (addr + rng.randint(-2, 3)) % MEMORY_SIZE
             script.append(Request(near, write = True, data = rng.getrandbits(8), gap = gap))
@@ -444,7 +507,9 @@ def random_script(rng: Random) -> tuple:
                 for _ in range(rng.randint(0, 3))
             )
             device: ChipSelect = rng.choice((None, None, *ChipSelect))
-            pending: Request = rng.choice((None, Request((addr + 1) % MEMORY_SIZE)))
+            pending: Request = rng.choice(
+                (None, Request((addr + 1) % MEMORY_SIZE, fetch = rng.random() < 0.5))
+            )
             script.append(Release(rng.randint(1, 12), pokes, device, pending))
     return tuple(script)
 

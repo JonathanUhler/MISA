@@ -85,6 +85,7 @@ class TtUmMisa(Component):
             self.qspi_controller.mem_write_data.eq(self.misa_core.mem_write_data),
             self.qspi_controller.mem_write_enable.eq(self.misa_core.mem_write_enable),
             self.qspi_controller.mem_request.eq(self.misa_core.mem_request),
+            self.qspi_controller.mem_fetch.eq(self.misa_core.mem_fetch),
 
             self.misa_core.mem_ready.eq(self.qspi_controller.mem_ready),
             self.misa_core.mem_read_data.eq(self.qspi_controller.mem_read_data),

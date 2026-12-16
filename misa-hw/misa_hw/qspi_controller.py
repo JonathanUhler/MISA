@@ -4,7 +4,7 @@ from amaranth import C, Cat, Module, Mux, Signal, Value
 from amaranth.lib.enum import IntEnum
 from amaranth.lib.wiring import Component, In, Out
 
-from .grammar import AccessKind
+from .grammar import AccessKind, in_vector_table
 
 
 class QspiCmd(IntEnum, shape = 8):
@@ -95,6 +95,7 @@ class QspiController(Component):
     mem_write_data: In(8)
     mem_write_enable: In(1)
     mem_request: In(1)
+    mem_fetch: In(1)
 
     mem_ready: Out(1)
     mem_read_data: Out(8)
@@ -191,6 +192,7 @@ class QspiController(Component):
         self.driving: Signal = Signal(1)
 
         self.burst_open: Signal = Signal(1)
+        self.burst_prefetchable: Signal = Signal(1)
         self.burst_next: Signal = Signal(16)
         self.tcem: Signal = Signal(range(max(self.tcem_presets) + 1))
         self.tcem_cutoff: Signal = Signal(range(max(self.tcem_presets) + 1))
@@ -218,6 +220,7 @@ class QspiController(Component):
     def elaborate_requests(self, m: Module) -> None:
         self.read_request: Signal = Signal(1)
         self.write_request: Signal = Signal(1)
+        self.prefetchable: Signal = Signal(1)
         self.hit_look: Signal = Signal(1)
         self.hit_burst: Signal = Signal(1)
         self.tcem_ok: Signal = Signal(1)
@@ -227,6 +230,7 @@ class QspiController(Component):
         m.d.comb += [
             self.read_request.eq(self.mem_request & ~self.mem_write_enable),
             self.write_request.eq(self.mem_request & self.mem_write_enable),
+            self.prefetchable.eq(self.mem_fetch | in_vector_table(self.mem_addr)),
             self.hit_look.eq(self.look_valid & (self.look_addr == self.mem_addr)),
             self.tcem_ok.eq(self.tcem < self.tcem_cutoff),
 
@@ -237,6 +241,9 @@ class QspiController(Component):
                 self.tcem_ok & (self.burst_next[0:PAGE_BITS] != (1 << PAGE_BITS) - 1)
             )
         ]
+
+        with m.If(self.mem_ready & self.read_request):
+            m.d.sync += self.burst_prefetchable.eq(self.prefetchable)
 
         with m.Switch(self.tcem_preset):
             for index, periods in enumerate(self.tcem_presets):
@@ -388,7 +395,7 @@ class QspiController(Component):
         with m.Elif(self.read_request):
             m.d.sync += self.look_valid.eq(0)
             self.start_frame(m, QspiCmd.FAST_READ)
-        with m.Elif(self.burst_open & ~self.tcem_ok):
+        with m.Elif(self.burst_open & ~(self.tcem_ok & self.burst_prefetchable)):
             self.close_burst(m)
         with m.Elif(self.burst_resumable & ~self.look_valid):
             m.d.sync += self.count.eq(BYTE_PERIODS)
@@ -429,7 +436,7 @@ class QspiController(Component):
 
     def elaborate_read_data(self, m: Module) -> None:
         with m.If(self.shift_in_quad(m, RxNibble.LOW)):
-            with m.If(self.burst_extendable):
+            with m.If(self.burst_extendable & self.prefetchable):
                 m.d.sync += [self.burst_open.eq(1), self.count.eq(BYTE_PERIODS)]
                 self.goto(m, QspiState.LOOKAHEAD)
             with m.Else():

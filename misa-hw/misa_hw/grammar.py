@@ -160,3 +160,7 @@ def in_enum(x: Value, enum: IntEnum) -> Value:
     for member in enum:
         result = result | (x == member)
     return result
+
+
+def in_vector_table(addr: Value) -> Value:
+    return addr[4:16] == 0xFFF
