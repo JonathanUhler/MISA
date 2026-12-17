@@ -20,6 +20,9 @@ The project includes the following software applications:
 A hardware design is also available in `misa-hw`, which implements a basic MISA processor with the
 core architecutre and all architectural extensions.
 
+`misa-host` holds the MicroPython code for the RP2350 on the Tiny Tapeout demo board, which drives
+the design on the FPGA kit (and later the chip).
+
 ## Documentation
 
 The `docs` directory includes a full specification of the project, including the ISA manual and
@@ -35,23 +38,29 @@ Building the MISA toolchain requires:
 - A recent Lean compiler
 - Python 3.11 or later
 
-Elaborating to the `misa-tt` submodule additionally requires:
+Elaborating to the `misa-tt` submodule and building the FPGA bitstream additionally requires:
 
 - A recent OSS CAD Suite installation
 
 All necessary Python packages (including `misa-cli` and `misa-hw` themselves) will be installed into
 a local virtual environment when the project is built.
 
-Typing `make` in the root directory of the cloned repository will build the toolchain, `misa-spec`
-functional model, and set up the Python virtual environment with the toolchain and hardware
-installed.
+The MISA project uses GNU Make as its build platform. For full information about what you can do
+with the Makefile, type `make help`. To get started immediately, the following targets cover most of
+the project:
 
-Run `make test` to run the hardware tests. Refer to `misa-hw/tests/README.md` for more information
-about the testing methodology.
-
-After activating the OSS CAD Suite environment, run `make tt` to elaborate the Amaranth design into
-the `misa-tt` submodule and create `misa-tt/docs/info.md` for the Tiny Tapeout datasheet. The
-generated values can be checked for consistency with `make tt-check`.
+- `make` will build the toolchain, `misa-spec` functional model, and set up the Python virtual
+  environment with the toolchain and hardware installed.
+- `make test` will run the hardware tests. Refer to `misa-hw/tests/README.md` for more information
+  about the testing methodology.
+- `make tools-check` will tell you which dependencies you are missing for the hardware-related
+  Makefile targets.
+- `make tt` will elaborate the Amaranth design and populate the Tiny Tapeout datasheet documentation
+  in the `misa-tt` submodule. `make tt-check` will verify that the submodule is up-to-date with this
+  repository.
+- `make fpga fpga-upload host-upload` will build build an iCE40 bitstream from the elaborated
+  Verilog in `misa-tt` and upload it (along with host MicroPython code) to a Tiny Tapeout FPGA
+  development kit connected over USB.
 
 ## Usage
 
