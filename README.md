@@ -68,6 +68,8 @@ MISA is a fully-functional computer architecture. Given enough memory (e.g. thro
 paging of the 64kB address space), and arbitrary-width software integers, it would be Turing
 complete.
 
+### Software Demo
+
 As a basic demo of functionality, here's MAXIM CRC8 as a complete program:
 
 ```asm
@@ -139,3 +141,35 @@ info registers
 Once the program halts (at `PC = 0xC010` after 943 instructions), the value of the `CAUSE` register
 will be `0xA101`, indicating a `HALT` instruction was executed with the return code `0xA1`, which is
 the CRC8 value of the `message` string.
+
+### Hardware Demo
+
+With a [Tiny Tapeout FPGA development kit](https://store.tinytapeout.com/products/FPGA-Development-Kit-p813805747)
+and no extra hardware, you can see the MISA architecture run actual hardware cycles. Set up the
+FPGA by plugging it in, and then running `make host fpga host-upload fpga-upload`. Those targets
+will build the iCE40 bitstream, the host MicroPython code, and then upload both to the FPGA.
+
+Running `make fpga-connect` will connect to the MicroPython REPL console. From there, the following
+runs the most basic demo:
+
+```python3
+from misa.demos.dump_views import run; run("tt_um_jonathanuhler_misa")
+```
+
+The `dump_views` demo steps the FPGA for 38 cycles which, with no memory connected, allows the core
+to read the reset vector address (which will be `0xFFFF` because the bidirectional bus is pulled up)
+and attempt to fetch the first instruction. The spurious fetch at `0xFFFF` will cause a "PC overflow"
+fault, which can be observed in the `CAUSE` and `FAULT` registers on the last cycle of the demo:
+
+```
+  i = 37  |    CORE_STATUS:  CORE_STATE=VECTOR_LO IN_SC=0x0 IN_IR=0x0 PEND_IR=0x0
+  i = 37  |       CAUSE_LO:  CAUSE_LO=0xa
+  i = 37  |       CAUSE_HI:  CAUSE_HI=0x0
+  i = 37  |  MEMORY_STATUS:  QSPI_STATE=IDLE DEVICE_SELECT=0x0 BUS_CLAIM=0x1 RING=0x0
+  i = 37  |          PC_LO:  PC_LO=0xff
+  i = 37  |          PC_HI:  PC_HI=0xff
+  i = 37  |       FAULT_LO:  FAULT_LO=0xff
+  i = 37  |       FAULT_HI:  FAULT_HI=0xff
+  i = 37  |           PADS:  CS_FLASH=1 SD0=1 SD1=1 SCK=0 SD2=1 SD3=1 CS_RAM_A=1 CS_RAM_B=1
+```
+
