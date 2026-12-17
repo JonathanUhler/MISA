@@ -47,7 +47,7 @@ VALUE_NAME_TABLES: dict = {
 # Each packer is a class of bit positions, as UI_* and SETTING_* give them, and a function that
 # takes every field as a keyword argument and packs them into one value.
 PACKERS: tuple = (
-    ("UiIn", "ui_in", {
+    ("Inputs", "inputs", {
         "INTERRUPT": UI_INTERRUPT,
         "BUS_GRANTED": UI_BUS_GRANTED,
         "DEVICE_SELECT": UI_DEVICE_SELECT,

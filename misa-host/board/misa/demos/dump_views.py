@@ -3,14 +3,14 @@ import sys
 sys.path.append("../../")
 
 from misa.board import Board, BoardError
-from misa.constants import VIEW_NAMES, decode_pads, decode_view, ui_in
+from misa.constants import VIEW_NAMES, decode_pads, decode_view, inputs
 
 
 def run(name: str, tt: object = None) -> None:
     board: Board = Board.connect(name, tt)
     try:
         board.reset()
-        board.set_ui_in(ui_in(bus_granted = 1))
+        board.set_ui_in(inputs(bus_granted = 1))
         board.set_rst(0)
         for i in range(38):  # With no memory, hardware reaches the first PC overflow in 38 cycles
             board.step()

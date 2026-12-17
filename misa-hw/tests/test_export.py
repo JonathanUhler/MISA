@@ -41,7 +41,7 @@ BOARD_CLOCK_HZ: int = 12_345_678
 # The keywords of each generated packer, with the bits the hardware reads each from, and the width
 # of the bus that the fields should exactly fill.
 PACKERS: dict = {
-    "ui_in": ({
+    "inputs": ({
         "interrupt": UI_INTERRUPT,
         "bus_granted": UI_BUS_GRANTED,
         "device_select": UI_DEVICE_SELECT,
@@ -134,7 +134,7 @@ def test_the_tt_info_must_name_exactly_one_source(tmp_path: Path) -> None:
 
 
 def test_the_board_constants_match_the_hardware_tables(constants: dict) -> None:
-    assert class_members(constants, "UiIn") == {
+    assert class_members(constants, "Inputs") == {
         "INTERRUPT": UI_INTERRUPT,
         "BUS_GRANTED": UI_BUS_GRANTED,
         "DEVICE_SELECT_SHIFT": UI_DEVICE_SELECT.start,
@@ -201,7 +201,7 @@ def test_each_packer_keyword_rejects_values_that_do_not_fit(constants: dict,
 
 def test_the_packers_take_only_keywords(constants: dict) -> None:
     with raises(TypeError):
-        constants["ui_in"](1)
+        constants["inputs"](1)
     with raises(TypeError):
         constants["settings"](preset = 1)
 
@@ -213,7 +213,7 @@ def test_the_board_constants_decode_the_views_the_design_shows(constants: dict) 
     shown: dict = {}
 
     async def show(ctx: object, view: int, device_select: int) -> int:
-        ctx.set(top.ui_in, constants["ui_in"](view = view, device_select = device_select))
+        ctx.set(top.ui_in, constants["inputs"](view = view, device_select = device_select))
         await ctx.delay(HALF_PERIOD)
         return ctx.get(top.uo_out)
 
