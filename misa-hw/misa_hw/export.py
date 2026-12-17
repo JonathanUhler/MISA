@@ -16,7 +16,8 @@ from .qspi_controller import (
 )
 from .tt_um_misa import (
     DEVICE_SELECT_DECODE, SETTING_READ_DELAY, SETTING_TCEM_PRESET, UI_BUS_GRANTED,
-    UI_DEVICE_SELECT, UI_INTERRUPT, UI_VIEW, UIO_CS, UIO_SCK, UIO_SD, DiagView, TtUmMisa, ViewField
+    UI_DEVICE_SELECT, UI_INTERRUPT, UI_PAUSE, UI_VIEW, UIO_CS, UIO_SCK, UIO_SD, DiagView, TtUmMisa,
+    ViewField
 )
 
 
@@ -42,6 +43,54 @@ VALUE_NAME_TABLES: dict = {
     ViewField.CORE_STATE: "CORE_STATE_NAMES",
     ViewField.QSPI_STATE: "QSPI_STATE_NAMES"
 }
+
+# Each packer is a class of bit positions, as UI_* and SETTING_* give them, and a function that
+# takes every field as a keyword argument and packs them into one value.
+PACKERS: tuple = (
+    ("UiIn", "ui_in", {
+        "INTERRUPT": UI_INTERRUPT,
+        "BUS_GRANTED": UI_BUS_GRANTED,
+        "DEVICE_SELECT": UI_DEVICE_SELECT,
+        "VIEW": UI_VIEW,
+        "PAUSE": UI_PAUSE
+    }),
+    ("Settings", "settings", {
+        "READ_DELAY": SETTING_READ_DELAY,
+        "TCEM_PRESET": SETTING_TCEM_PRESET
+    })
+)
+
+BOARD_FUNCTIONS: str = '''
+def field_bits(name: str, value: int, shift: int, width: int) -> int:
+    if ((value >> width) != 0):
+        raise ValueError(f"{name} = {value} does not fit in {width} bits")
+    return value << shift
+
+
+def view_field(view: int, value: int, name: str) -> int:
+    for field, shift, width in VIEW_FIELDS[view]:
+        if (field == name):
+            return (value >> shift) & ((1 << width) - 1)
+    raise ValueError(f"view {VIEW_NAMES[view]} has no field {name}")
+
+
+def decode_field(name: str, value: int) -> str:
+    names: dict = FIELD_VALUE_NAMES.get(name)
+    if (names is not None and value in names):
+        return names[value]
+    return hex(value)
+
+
+def decode_view(view: int, value: int) -> str:
+    fields: list = []
+    for name, _, _ in VIEW_FIELDS[view]:
+        fields.append(name + "=" + decode_field(name, view_field(view, value, name)))
+    return " ".join(fields)
+
+
+def decode_pads(value: int) -> str:
+    return " ".join([name + "=" + str((value >> pin) & 1) for pin, name in enumerate(UIO_NAMES)])
+'''
 
 
 class ExportError(Exception):
@@ -110,6 +159,26 @@ def field_constants(name: str, bits: slice) -> dict:
     return {f"{name}_SHIFT": bits.start, f"{name}_WIDTH": bits.stop - bits.start}
 
 
+def packer_members(fields: dict) -> dict:
+    members: dict = {}
+    for name, bits in fields.items():
+        members.update(field_constants(name, bits) if isinstance(bits, slice) else {name: bits})
+    return members
+
+
+def packer_lines(class_name: str, function: str, fields: dict) -> list:
+    parameters: str = ",\n".join([f"    {name.lower()}: int = 0" for name in fields])
+    lines: list = [f"def {function}(", "    *,", parameters, ") -> int:", "    return ("]
+    for index, (name, bits) in enumerate(fields.items()):
+        position: str = (
+            f"{class_name}.{name}_SHIFT, {class_name}.{name}_WIDTH" if isinstance(bits, slice)
+            else f"{class_name}.{name}, 1"
+        )
+        operator: str = "| " if index > 0 else ""
+        lines.append(f'        {operator}field_bits("{name.lower()}", {name.lower()}, {position})')
+    return [*lines, "    )"]
+
+
 def enum_members(enum: type) -> dict:
     return {member.name: member.value for member in enum}
 
@@ -165,16 +234,9 @@ def view_layouts() -> dict:
     return layouts
 
 
-def board_constants() -> str:
-    pins: dict = {
-        "UI_INTERRUPT": UI_INTERRUPT,
-        "UI_BUS_GRANTED": UI_BUS_GRANTED,
-        **field_constants("UI_DEVICE_SELECT", UI_DEVICE_SELECT),
-        **field_constants("UI_VIEW", UI_VIEW),
-        "UIO_SCK": UIO_SCK,
-        **field_constants("SETTING_READ_DELAY", SETTING_READ_DELAY),
-        **field_constants("SETTING_TCEM_PRESET", SETTING_TCEM_PRESET)
-    }
+def board_constants(clock_hz: int) -> str:
+    pins: dict = {"UIO_SCK": UIO_SCK}
+    clocking: dict = {"CLOCK_HZ": clock_hz}
     frames: dict = {
         "CMD_PERIODS": CMD_PERIODS,
         "ADDR_PERIODS": ADDR_PERIODS,
@@ -185,10 +247,12 @@ def board_constants() -> str:
     core_states: dict = {state.name: code for state, code in CORE_STATE_CODES.items()}
     qspi_states: dict = {state.name: code for state, code in QSPI_STATE_CODES.items()}
     classes: tuple = (
+        *[(name, packer_members(fields), "{}") for name, _, fields in PACKERS],
         ("ChipSelect", enum_members(ChipSelect), "{}"),
         ("ReadDelay", enum_members(ReadDelay), "0b{:02b}"),
         ("QspiCmd", enum_members(QspiCmd), "0x{:02X}"),
         ("DiagView", enum_members(DiagView), "{}"),
+        ("ViewField", enum_members(ViewField), '"{}"'),
         ("CoreState", core_states, "{}"),
         ("QspiState", qspi_states, "{}"),
         ("FaultKind", enum_members(FaultKind), "0b{:06b}"),
@@ -196,7 +260,7 @@ def board_constants() -> str:
     )
 
     lines: list = [f"# {GENERATED_NOTICE}", *CONST_SHIM, "", ""]
-    lines += [*const_lines(pins), "", *const_lines(frames)]
+    lines += [*const_lines(pins), "", *const_lines(clocking), "", *const_lines(frames)]
     for name, members, value_format in classes:
         lines += ["", "", *class_lines(name, members, value_format)]
     lines += ["", ""]
@@ -221,12 +285,15 @@ def board_constants() -> str:
     lines += table_lines("FIELD_VALUE_NAMES", [
         f'"{field.value}": {table}' for field, table in VALUE_NAME_TABLES.items()
     ])
+    lines += ["", "", *BOARD_FUNCTIONS.strip().splitlines()]
+    for name, function, fields in PACKERS:
+        lines += ["", "", *packer_lines(name, function, fields)]
     return "\n".join(lines) + "\n"
 
 
-def export_constants(output: Path) -> None:
+def export_constants(output: Path, clock_hz: int) -> None:
     output.parent.mkdir(parents = True, exist_ok = True)
-    output.write_text(board_constants())
+    output.write_text(board_constants(clock_hz))
 
 
 def main(argv: list = None) -> int:
@@ -266,7 +333,11 @@ def main(argv: list = None) -> int:
     )
     constants_parser.add_argument("-o", "--output", type = Path, required = True,
                                   metavar = "<file>", help = "the module to write")
-    constants_parser.set_defaults(handler = lambda args: export_constants(args.output))
+    constants_parser.add_argument("--clock-hz", type = int, required = True, metavar = "<hz>",
+                                  help = "the clock the board runs the design at by default")
+    constants_parser.set_defaults(
+        handler = lambda args: export_constants(args.output, args.clock_hz)
+    )
 
     args: Namespace = parser.parse_args(argv)
     try:

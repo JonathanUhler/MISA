@@ -52,6 +52,8 @@ class CoreState(StrEnum):
     TRAP_LINK  = "TRAP_LINK"
     TRAP_ENTER = "TRAP_ENTER"
 
+    PAUSED = "PAUSED"
+
 
 CORE_STATE_CODES: dict = {
     CoreState.VECTOR_LO:         0,
@@ -76,7 +78,8 @@ CORE_STATE_CODES: dict = {
     CoreState.EXECUTE_HALT:     19,
     CoreState.HALTED:           20,
     CoreState.TRAP_LINK:        21,
-    CoreState.TRAP_ENTER:       22
+    CoreState.TRAP_ENTER:       22,
+    CoreState.PAUSED:           23
 }
 
 CORE_STATE_BITS: int = (len(CORE_STATE_CODES) - 1).bit_length()
@@ -89,6 +92,7 @@ class MisaCore(Component):
     mem_mapped: In(1)
     mem_caps: In(3)
     interrupt: In(1)
+    pause: In(1)
 
     mem_addr: Out(16)
     mem_write_data: Out(8)
@@ -144,7 +148,8 @@ class MisaCore(Component):
             (CoreState.EXECUTE_HALT,     self.elaborate_execute_halt),
             (CoreState.HALTED,           self.elaborate_halted),
             (CoreState.TRAP_LINK,        self.elaborate_trap_link),
-            (CoreState.TRAP_ENTER,       self.elaborate_trap_enter)
+            (CoreState.TRAP_ENTER,       self.elaborate_trap_enter),
+            (CoreState.PAUSED,           self.elaborate_paused)
         ]
 
         with m.FSM(init = self.init_state) as fsm:
@@ -473,7 +478,9 @@ class MisaCore(Component):
             self.access_kind.eq(AccessKind.EXECUTE)
         ]
         take_interrupt: Value = self.take_interrupt
-        with m.If(take_interrupt & ~self.fetch_busy):
+        with m.If(self.pause & ~self.fetch_busy):
+            m.next = CoreState.PAUSED
+        with m.Elif(take_interrupt & ~self.fetch_busy):
             m.d.comb += [
                 self.boundary_passed.eq(1),
                 self.interrupt_taken.eq(1)
@@ -884,3 +891,8 @@ class MisaCore(Component):
                 ]
         m.d.sync += self.pc.eq(self.inst)
         m.next = CoreState.FETCH_LO
+
+
+    def elaborate_paused(self, m: Module) -> None:
+        with m.If(~self.pause):
+            m.next = CoreState.FETCH_LO

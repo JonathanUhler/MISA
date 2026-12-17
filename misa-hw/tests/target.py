@@ -353,6 +353,7 @@ class Board:
     UI_BUS_GRANTED: ClassVar[int] = 1
     UI_DEVICE_SHIFT: ClassVar[int] = 2
     UI_VIEW_SHIFT: ClassVar[int] = 4
+    UI_PAUSE: ClassVar[int] = 7
     DEVICE_CODES: ClassVar[dict] = {
         PmodDevice.RAM_A: 0b00, PmodDevice.RAM_B: 0b01, PmodDevice.FLASH: 0b10
     }
@@ -371,11 +372,13 @@ class Board:
         self.view: int = 0
         self.reset: bool = False
         self.interrupt: int = 0
+        self.paused: bool = False
 
 
     def ui_in(self) -> int:
         return (self.interrupt << self.UI_INTERRUPT) | (int(self.granted) << self.UI_BUS_GRANTED) \
-            | (self.device_code << self.UI_DEVICE_SHIFT) | (self.view << self.UI_VIEW_SHIFT)
+            | (self.device_code << self.UI_DEVICE_SHIFT) | (self.view << self.UI_VIEW_SHIFT) \
+            | (int(self.paused) << self.UI_PAUSE)
 
 
     def settings(self) -> int:

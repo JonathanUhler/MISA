@@ -1,6 +1,9 @@
+from dataclasses import replace
+
 from pytest import fixture, mark, raises
 
 from misa_hw.grammar import CmpFlag, CntxtField, GpReg, Op
+from misa_hw.misa_core import CORE_STATE_CODES, CoreState
 from misa_hw.qspi_controller import ReadDelay
 from misa_hw.tt_um_misa import DiagView
 
@@ -14,7 +17,7 @@ from programs import (
 )
 from spec import SpecDriver
 from state import MisaState
-from target import Board, RunResult, TopRun, TopTarget
+from target import Board, IntPulse, RunResult, TopRun, TopTarget, sample_core
 
 
 STEP_LIMIT: int = 2000
@@ -46,6 +49,39 @@ MEMORY_STATUS_CLAIM_BIT: int = 6
 
 DATA_READS: tuple = (0x0200, 0x8010, VECTOR_TABLE_LO - 1)
 VECTOR_TABLE_READ: int = VECTOR_TABLE_LO + 4
+
+STATE_NAMES: dict = {code: state.name for state, code in CORE_STATE_CODES.items()}
+FETCH_LO_CODE: int = CORE_STATE_CODES[CoreState.FETCH_LO]
+PAUSED_CODE: int = CORE_STATE_CODES[CoreState.PAUSED]
+HALTING_CODES: frozenset = frozenset(
+    CORE_STATE_CODES[state] for state in (CoreState.EXECUTE_HALT, CoreState.HALTED)
+)
+
+PAUSE_SYNC_CYCLES: int = 2
+PARK_LIMIT: int = 256
+PAUSE_HOLD: int = 24
+PAUSE_BOUNDARIES: tuple = (0, 1, 2, 9, 23, 40, 41, 60, 74)
+INTERRUPT_HOLD: int = 400
+PIN_AFTER_PARK: int = 200
+RAISE_AFTER_BOUNDARY: int = 5
+HALT_LINGER: int = 64
+
+RAISE_STATES: tuple = (
+    *(("synctest", state, ()) for state in (
+        CoreState.VECTOR_LO, CoreState.VECTOR_HI, CoreState.TRAP_LINK, CoreState.TRAP_ENTER,
+        CoreState.FETCH_LO, CoreState.FETCH_HI, CoreState.DECODE, CoreState.EXECUTE_ALU,
+        CoreState.EXECUTE_SET, CoreState.EXECUTE_LD_STK, CoreState.EXECUTE_ST_STK,
+        CoreState.EXECUTE_RSR_HI, CoreState.EXECUTE_RSR_LO, CoreState.EXECUTE_BRANCH,
+        CoreState.EXECUTE_JMP_CSR
+    )),
+    *(("mputest", state, ()) for state in (
+        CoreState.VECTOR_LO, CoreState.TRAP_ENTER, CoreState.EXECUTE_LD, CoreState.EXECUTE_ST_DATA,
+        CoreState.EXECUTE_ST, CoreState.EXECUTE_WSR
+    )),
+    *(("inttest", state, (INTTEST_PIN_STEP,)) for state in (
+        CoreState.EXECUTE_RETIR_HI, CoreState.EXECUTE_RETIR_LO
+    ))
+)
 
 SETTING_RUNS: tuple = (
     (ReadDelay.ONE, 0, 0),
@@ -340,6 +376,286 @@ def test_the_host_can_patch_memory_while_it_holds_the_bus(top: TopTarget,
         f"{'halted' if (final.halted) else 'running'} with cause={final.csrs['cause']:#06x}"
     )
     assert cause_kind(final.csrs["cause"]) == cause_kind(0x0001)
+
+
+class HostPauses(Board):
+
+    def __init__(self, at: tuple, hold: int = PAUSE_HOLD, state: CoreState = None,
+                 step: bool = False, take_bus: bool = False, pokes: tuple = ()) -> None:
+        super().__init__()
+        self.due: list = list(at)
+        self.hold: int = hold
+        self.state: CoreState = state
+        self.step: bool = step
+        self.take_bus: bool = take_bus
+        self.pokes: tuple = pokes
+        self.phase: str = "running"
+        self.parks: list = []
+        self.previous: tuple = None
+        self.raised: int = None
+        self.raised_boundaries: int = None
+        self.parked: tuple = None
+        self.parked_cycle: int = None
+        self.quiet: int = None
+        if (self.due) and (self.due[0] == 0):
+            self.due.pop(0)
+            self.raise_pause(0, 0)
+        self.levels: list = [int(self.paused)] * PAUSE_SYNC_CYCLES
+
+
+    def raise_pause(self, cycle: int, boundaries: int) -> None:
+        self.paused = True
+        self.raised = cycle
+        self.raised_boundaries = boundaries
+        self.phase = "raised"
+
+
+    def sample(self, run: TopRun) -> MisaState:
+        return sample_core(run.ctx, run.core, run.pmod.devices[self.device].snapshot(), False)
+
+
+    def check_cycle(self, run: TopRun, state: int, seen: int) -> None:
+        get: object = run.ctx.get
+        assert seen == self.levels[-PAUSE_SYNC_CYCLES], (
+            f"cycle {run.cycles}: the core sees pause={seen}, where ui_in[7] was "
+            f"{self.levels[-PAUSE_SYNC_CYCLES]} {PAUSE_SYNC_CYCLES} cycles ago"
+        )
+        if (self.previous is not None):
+            last_state, last_busy, last_seen = self.previous
+            parks: bool = bool(last_seen) and (
+                ((last_state == FETCH_LO_CODE) and (not last_busy)) or (last_state == PAUSED_CODE)
+            )
+            assert (state == PAUSED_CODE) == parks, (
+                f"cycle {run.cycles}: the core went from {STATE_NAMES[last_state]} (fetch_busy="
+                f"{last_busy}, pause={last_seen}) to {STATE_NAMES[state]}; it parks from the first "
+                f"cycle of FETCH_LO and stays parked exactly while it sees pause"
+            )
+        if (state == PAUSED_CODE):
+            assert not get(run.core.mem_request), \
+                f"cycle {run.cycles}: the core requested memory while paused"
+            assert not get(run.core.boundary_data), \
+                f"cycle {run.cycles}: the core passed a boundary while paused"
+        self.previous = (state, get(run.core.fetch_busy), seen)
+
+
+    def cycle(self, run: TopRun) -> None:
+        state: int = run.ctx.get(run.core.state_data)
+        seen: int = run.ctx.get(run.core.pause)
+        self.check_cycle(run, state, seen)
+
+        if (self.phase == "running") and (self.due) and (run.boundaries >= self.due[0]) \
+                and ((self.state is None) or (state == CORE_STATE_CODES[self.state])):
+            self.due.pop(0)
+            self.raise_pause(run.cycles, run.boundaries)
+        elif (self.phase == "raised"):
+            self.await_park(run, state)
+        elif (self.phase == "parked"):
+            self.hold_bus(run)
+        elif (self.phase == "resuming"):
+            self.await_resume(run, state, seen)
+
+        self.levels.append(int(self.paused))
+
+
+    def await_park(self, run: TopRun, state: int) -> None:
+        if (state in HALTING_CODES):
+            self.phase = "halted"
+            return
+        if (state != PAUSED_CODE):
+            assert run.cycles - self.raised < PARK_LIMIT, \
+                f"the core has not parked {PARK_LIMIT} cycles after pause was raised"
+            return
+
+        passed: int = run.boundaries - self.raised_boundaries
+        assert passed <= 1, \
+            f"the core passed {passed} boundaries between pause being raised and parking"
+        if (self.step) and (self.parks):
+            assert passed == 1, f"a single step passed {passed} boundaries"
+        self.parked = (run.boundaries, self.sample(run))
+        self.parked_cycle = run.cycles
+        self.quiet = None
+        self.granted = not self.take_bus
+        self.phase = "parked"
+
+
+    def hold_bus(self, run: TopRun) -> None:
+        if (self.quiet is None):
+            if (self.take_bus):
+                claimed: int = (run.view(DiagView.MEMORY_STATUS) >> MEMORY_STATUS_CLAIM_BIT) & 1
+                assert claimed or (run.ctx.get(run.top.uio_oe) == 0)
+                if (claimed):
+                    assert run.cycles - self.parked_cycle < CLAIM_LIMIT, (
+                        f"bus_claim is still high {CLAIM_LIMIT} cycles after the paused core's "
+                        f"grant was withdrawn"
+                    )
+                    return
+                for device, addr, value in self.pokes:
+                    run.pmod.devices[device].poke(addr, value)
+            elif (run.pmod.busy()):
+                return
+            self.quiet = run.cycles
+
+        assert not run.pmod.busy(), \
+            f"cycle {run.cycles}: the paused core's controller reopened a burst"
+        if (self.take_bus):
+            assert run.ctx.get(run.top.uio_oe) == 0, \
+                f"cycle {run.cycles}: the design drove a uio pin while the host owned the bus"
+        if (run.cycles - self.quiet >= self.hold):
+            self.granted = True
+            self.paused = False
+            self.phase = "resuming"
+
+
+    def await_resume(self, run: TopRun, state: int, seen: int) -> None:
+        if (state == PAUSED_CODE):
+            if (not seen):
+                self.record_park(run)
+            return
+        if (self.step):
+            self.raise_pause(run.cycles, run.boundaries)
+        else:
+            self.phase = "running"
+
+
+    def record_park(self, run: TopRun) -> None:
+        boundaries, parked = self.parked
+        resumed: MisaState = self.sample(run)
+        pend: int = CntxtField.PEND_IR
+        frozen: MisaState = replace(parked, csrs = {
+            **parked.csrs,
+            "cntxt": (parked.csrs["cntxt"] & ~pend) | (resumed.csrs["cntxt"] & pend)
+        })
+        diffs: list = frozen.diff(resumed, ignore = ("memory",))
+        assert not diffs, f"the paused core changed {diffs}, where only CNTXT.PendIr may change"
+        assert (resumed.csrs["cntxt"] & pend) or not (parked.csrs["cntxt"] & pend), \
+            "the paused core dropped a pending interrupt"
+        assert run.boundaries == boundaries
+        self.parks.append((boundaries, parked, resumed))
+
+
+def check_parks(board: HostPauses, oracle_states: list, count: int) -> None:
+    assert len(board.parks) == count, \
+        f"the core parked {len(board.parks)} times, where the host paused it {count} times"
+    for index, parked, resumed in board.parks:
+        diffs: list = oracle_states[index].diff(resumed)
+        if (diffs):
+            raise DivergenceError(
+                f"resuming from a pause at boundary {index}\n" + format_divergence(
+                    index, oracle_states[index - 1] if (index > 0) else None,
+                    oracle_states[index], resumed, diffs
+                )
+            )
+
+
+@mark.parametrize("name, take_bus", [
+    (name, take_bus) for name in ("synctest", "mputest") for take_bus in (False, True)
+], ids = lambda value: str(value))
+def test_pausing_at_a_spread_of_boundaries_is_invisible_to_the_program(
+        top: TopTarget, spec: SpecDriver, everything: MemMap, name: str, take_bus: bool) -> None:
+    board: HostPauses = HostPauses(PAUSE_BOUNDARIES, take_bus = take_bus)
+    oracle_states: list = lockstep(top, spec, bringup_image(name), everything, steps = STEP_LIMIT,
+                                   extns = DEFAULT_EXTNS, run_options = {"board": board})
+    check_parks(board, oracle_states, len(PAUSE_BOUNDARIES))
+    assert board.parks[0][0] == 0, "a pause held through reset should park before instruction 1"
+
+
+@mark.parametrize("name, state, interrupts", RAISE_STATES,
+                  ids = lambda value: value.name if (isinstance(value, CoreState)) else str(value))
+def test_a_pause_raised_in_any_state_parks_at_the_next_boundary(top: TopTarget, spec: SpecDriver,
+                                                                everything: MemMap, name: str,
+                                                                state: CoreState,
+                                                                interrupts: tuple) -> None:
+    board: HostPauses = HostPauses((RAISE_AFTER_BOUNDARY,), state = state)
+    oracle_states: list = lockstep(top, spec, bringup_image(name), everything, steps = STEP_LIMIT,
+                                   extns = DEFAULT_EXTNS, interrupts = interrupts,
+                                   run_options = {"board": board})
+    check_parks(board, oracle_states, 1)
+
+
+def test_every_state_a_pause_can_be_raised_in_is_covered() -> None:
+    raised: set = {state for _, state, _ in RAISE_STATES}
+    assert raised == set(CoreState) - {CoreState.EXECUTE_HALT, CoreState.HALTED,
+                                       CoreState.PAUSED}
+
+
+@mark.parametrize("after", [0, PIN_AFTER_PARK], ids = ["pending-at-park", "edge-while-paused"])
+def test_a_pause_parks_ahead_of_an_interrupt_and_takes_it_on_resume(top: TopTarget,
+                                                                    spec: SpecDriver,
+                                                                    everything: MemMap,
+                                                                    codes: dict,
+                                                                    after: int) -> None:
+    board: HostPauses = HostPauses((INTTEST_PIN_STEP,), hold = INTERRUPT_HOLD)
+    oracle_states: list = lockstep(top, spec, bringup_image("inttest"), everything,
+                                   steps = STEP_LIMIT, extns = DEFAULT_EXTNS,
+                                   interrupts = (INTTEST_PIN_STEP,),
+                                   pin = (IntPulse(INTTEST_PIN_STEP - 1, after),),
+                                   run_options = {"board": board})
+    check_parks(board, oracle_states, 1)
+    index, parked, resumed = board.parks[0]
+    assert index == INTTEST_PIN_STEP
+    assert bit(parked.csrs["cntxt"], CntxtField.PEND_IR) == int(after == 0), (
+        "the pin edge should have landed before the park" if (after == 0)
+        else "the pin edge should have landed while the core was paused"
+    )
+    assert bit(resumed.csrs["cntxt"], CntxtField.PEND_IR) == 1
+    expect_finish("inttest", codes["INTTEST_SUCCESS"], oracle_states, codes)
+
+
+def test_single_stepping_with_pause_retires_one_instruction_per_release(top: TopTarget,
+                                                                        spec: SpecDriver,
+                                                                        everything: MemMap,
+                                                                        codes: dict) -> None:
+    board: HostPauses = HostPauses((0,), step = True)
+    oracle_states: list = lockstep(top, spec, bringup_image("synctest"), everything,
+                                   steps = STEP_LIMIT, extns = DEFAULT_EXTNS,
+                                   run_options = {"board": board})
+    check_parks(board, oracle_states, len(oracle_states) - 1)
+    assert [index for index, _, _ in board.parks] == list(range(len(board.parks)))
+    assert board.phase == "halted"
+    expect_finish("synctest", codes["SYNCTEST_SUCCESS"], oracle_states, codes)
+
+
+class PausesAHaltingCore(Board):
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.states: set = set()
+
+
+    def cycle(self, run: TopRun) -> None:
+        state: int = run.ctx.get(run.core.state_data)
+        if (state in HALTING_CODES):
+            self.paused = True
+        if (self.paused):
+            self.states.add(state)
+
+
+def test_a_halted_core_ignores_pause(top: TopTarget, everything: MemMap, codes: dict) -> None:
+    board: PausesAHaltingCore = PausesAHaltingCore()
+    result: RunResult = top.run(bringup_image("firsttest"), None, STEP_LIMIT, (), everything,
+                                reset_extns = DEFAULT_EXTNS, board = board, linger = HALT_LINGER)
+
+    expect_finish("firsttest", codes["FIRSTTEST_SUCCESS"], result.states, codes)
+    assert board.states == HALTING_CODES, (
+        f"pause was raised as the core halted, and the core then passed through "
+        f"{sorted(STATE_NAMES[state] for state in board.states)} rather than staying halted"
+    )
+
+
+def test_the_host_can_patch_memory_while_the_core_is_paused(top: TopTarget,
+                                                            everything: MemMap) -> None:
+    board: HostPauses = HostPauses(
+        (POLL_BOUNDARY,), take_bus = True, pokes = ((PmodDevice.RAM_A, FLAG_ADDR, FLAG_VALUE),)
+    )
+    result: RunResult = top.run(flag_poll_image(), None, STEP_LIMIT, (), everything,
+                                reset_extns = DEFAULT_EXTNS, board = board)
+
+    assert len(board.parks) == 1
+    final: MisaState = result.states[-1]
+    assert final.halted and (cause_status(final.csrs["cause"]) == FLAG_VALUE), (
+        f"the program should halt with the flag the host wrote ({FLAG_VALUE:#04x}); it ended "
+        f"{'halted' if (final.halted) else 'running'} with cause={final.csrs['cause']:#06x}"
+    )
 
 
 class PinTrace(Board):

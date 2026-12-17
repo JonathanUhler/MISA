@@ -3,6 +3,8 @@
 Coming soon...
 
 <!--
+TODO: Adapt the sections below into this Boot Process page
+
 ### Memory Device Ownership and Boot Flow MARK: MOVE TO BOOT SECTION BELOW
 
 The PSRAM on the Pmod is volatile and the design contains no boot ROM, so a program has to be placed
@@ -29,6 +31,33 @@ the host may revoke access to the bus at any time (e.g. to inspect memory). The 
 `bus_claim` is low before driving any of the memory bus pins. The bus can be re-granted to the
 design using the steps from above. Revoking access to the bus does not affect the core's state, and
 will simply cause the core to stall the next time it attempts to perform a memory transaction with
-the memory controller. The data lines the host drives while it holds the bus do not change the
+the memory controller. To stop the core at an instruction boundary instead, pause it first (see
+Pausing the Core). The data lines the host drives while it holds the bus do not change the
 memory settings; only a reset does.
+
+
+#### Pausing the Core
+
+The core sees `ui_in[7]` through a synchronizer (see `TtUmMisa`), and parks at its next instruction
+boundary while it is high, as described under Pausing in the `MisaCore` section. `CORE_STATUS`
+reports `PAUSED` once the core has parked, and keeps reporting `HALTED` if the core halted instead.
+
+A parked core makes no memory requests, so the memory controller closes any burst it left open once
+the tCEM preset runs out, and the core can stay paused for as long as the clock runs. To stop the
+clock as well:
+
+1. With the clock running, raise `ui_in[7]` and wait for `CORE_STATUS` to report `PAUSED` or
+   `HALTED`.
+2. Drop `ui_in[1]` and wait for `bus_claim` (in `MEMORY_STATUS`) to fall. This closes an open burst
+   at once, and discards the controller's prefetched byte, so the core next reads whatever the host
+   leaves in memory.
+3. Stop the clock.
+
+To resume, start the clock, raise `ui_in[1]`, and drop `ui_in[7]`.
+
+To run exactly one instruction from a stopped, paused core, raise `ui_in[1]` and drop `ui_in[7]`,
+then step the clock by hand until `CORE_STATUS` reports `FETCH_LO`. The controller has not yet seen
+the fetch request, so every chip select is still high. Then raise `ui_in[7]` again and start the
+clock. The core finishes the instruction at full speed and parks at the next boundary, because the
+synchronizer delay is shorter than any instruction.
 -->

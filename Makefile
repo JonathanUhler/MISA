@@ -138,7 +138,7 @@ host: $(VENV_DIR)/bin/activate
 	rm -rf $(HOST_DIR)
 	mkdir -p $(HOST_DIR)/misa
 	cp -r misa-host/board/misa $(HOST_DIR)
-	$(EXPORT) constants -o $(HOST_DIR)/misa/constants.py
+	$(EXPORT) constants -o $(HOST_DIR)/misa/constants.py --clock-hz $(FPGA_CLOCK_HZ)
 
 
 host-upload: host $(TT_TOOLS_STAMP)
@@ -217,7 +217,7 @@ help:
 	@echo "  VENV_DIR -- path to create the python virtual environment"
 	@echo
 	@echo "  FPGA_NAME -- name to pass to tt_fpga.py"
-	@echo "  FPGA_CLOCK_HZ -- target fpga clock speed in Hz"
+	@echo "  FPGA_CLOCK_HZ -- target fpga clock speed in Hz, and the host code's default clock"
 	@echo "  FPGA_PORT -- serial port that the fpga is connected to"
 	@echo "  FPGA_SET_DEFAULT -- pass '--set-default' to tt_fpga.py during configuration"
 	@echo "  TT_TOOLS_URL -- github url to tt-support-tools"
