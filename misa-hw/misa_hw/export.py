@@ -16,7 +16,7 @@ from .qspi_controller import (
 )
 from .tt_um_misa import (
     DEVICE_SELECT_DECODE, SETTING_READ_DELAY, SETTING_TCEM_PRESET, UI_BUS_GRANTED,
-    UI_DEVICE_SELECT, UI_INTERRUPT, UI_VIEW, UIO_CS, UIO_SCK, UIO_SD, DiagView, TtUmMisa
+    UI_DEVICE_SELECT, UI_INTERRUPT, UI_VIEW, UIO_CS, UIO_SCK, UIO_SD, DiagView, TtUmMisa, ViewField
 )
 
 
@@ -36,6 +36,12 @@ CONST_SHIM: tuple = (
     "    def const(value):",
     "        return value"
 )
+
+UIO_PINS: int = 8
+VALUE_NAME_TABLES: dict = {
+    ViewField.CORE_STATE: "CORE_STATE_NAMES",
+    ViewField.QSPI_STATE: "QSPI_STATE_NAMES"
+}
 
 
 class ExportError(Exception):
@@ -132,6 +138,19 @@ def names_lines(table: str, class_name: str, names: dict) -> list:
     return table_lines(table, [f'{class_name}.{name}: "{name}"' for name in names])
 
 
+def uio_names() -> tuple:
+    names: list = [None] * UIO_PINS
+    names[UIO_SCK] = "SCK"
+    for index, pin in enumerate(UIO_SD):
+        names[pin] = f"SD{index}"
+    for select, pin in UIO_CS.items():
+        names[pin] = f"CS_{select.name}"
+    if (None in names):
+        raise ExportError(f"uio pins {[pin for pin, name in enumerate(names) if name is None]} "
+                          f"have no Pmod signal")
+    return tuple(names)
+
+
 def view_layouts() -> dict:
     top: TtUmMisa = TtUmMisa()
     Fragment.get(top, None)  # Only so that Amaranth does not report the hierarchy as unused.
@@ -183,19 +202,24 @@ def board_constants() -> str:
     lines += ["", ""]
 
     decode: list = [f"ChipSelect.{select.name}" for select in DEVICE_SELECT_DECODE]
+    pin_names: list = [f'"{name}"' for name in uio_names()]
     lines += [f"UIO_SD = {tuple_text([str(pin) for pin in UIO_SD])}", ""]
     lines += table_lines("UIO_CS", [f"ChipSelect.{cs.name}: {pin}" for cs, pin in UIO_CS.items()])
     lines += [
         "",
+        f"UIO_NAMES = {tuple_text(pin_names)}",
         f"DEVICE_SELECT_DECODE = {tuple_text(decode)}",
         f"TCEM_PRESETS = {tuple_text([str(periods) for periods in TCEM_PRESETS])}",
         ""
     ]
     lines += [*names_lines("CORE_STATE_NAMES", "CoreState", core_states), ""]
     lines += [*names_lines("QSPI_STATE_NAMES", "QspiState", qspi_states), ""]
-    lines.append("# Each view's fields as (name, shift, width), from bit 0 upwards.")
+    lines += [*names_lines("VIEW_NAMES", "DiagView", enum_members(DiagView)), ""]
     lines += table_lines("VIEW_FIELDS", [
         f"DiagView.{view.name}: {layout_text(layout)}" for view, layout in view_layouts().items()
+    ])                                           
+    lines += table_lines("FIELD_VALUE_NAMES", [
+        f'"{field.value}": {table}' for field, table in VALUE_NAME_TABLES.items()
     ])
     return "\n".join(lines) + "\n"
 
@@ -220,6 +244,13 @@ def main(argv: list = None) -> int:
     verilog_parser.add_argument("--check", action = "store_true",
                                 help = "fail if the Verilog is out of date instead of writing it")
     verilog_parser.set_defaults(handler = lambda args: export_verilog(args.tt_dir, args.check))
+
+    top_parser: ArgumentParser = subparsers.add_parser(
+        "top-module", help = "print the top module name that info.yaml gives"
+    )
+    top_parser.add_argument("--tt-dir", type = Path, required = True, metavar = "<dir>",
+                            help = "the misa-tt checkout")
+    top_parser.set_defaults(handler = lambda args: print(read_tt_info(args.tt_dir)[0]))
 
     lint_parser: ArgumentParser = subparsers.add_parser(
         "lint", help = f"lint the elaborated Verilog with {LINTER}"

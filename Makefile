@@ -10,6 +10,8 @@ TEST_OPTIONS ?=
 TT_DIR       ?= misa-tt
 VENV_DIR     ?= venv
 
+EXPORT := $(VENV_DIR)/bin/python3 -m misa_hw.export
+
 FPGA_NAME        ?= $(shell $(EXPORT) top-module --tt-dir $(TT_DIR))
 FPGA_CLOCK_HZ    ?= 12000000
 FPGA_PORT        ?= /dev/ttyACM0
@@ -17,16 +19,17 @@ FPGA_SET_DEFAULT ?=
 TT_TOOLS_URL     ?= https://github.com/TinyTapeout/tt-support-tools.git
 TT_TOOLS_REF     ?= a329b99ef7e38e8c7953c06e2a02fb94bf67dbdd
 
-EXPORT         := $(VENV_DIR)/bin/python3 -m misa_hw.export
-HOST_DIR       := $(BUILD_DIR)/host
-FPGA_DIR       := $(BUILD_DIR)/fpga
-FPGA_PROJECT   := $(FPGA_DIR)/project
-FPGA_CLOCK_MHZ  = $(shell awk 'BEGIN { print $(FPGA_CLOCK_HZ) / 1000000 }')
-MPREMOTE       := $(TT_TOOLS_VENV)/bin/mpremote connect $(FPGA_PORT)
+HOST_DIR := $(BUILD_DIR)/host
+
 TT_DOCS_DIR    := $(BUILD_DIR)/tt-docs
 TT_TOOLS_DIR   := $(BUILD_DIR)/tt-support-tools
 TT_TOOLS_VENV  := $(BUILD_DIR)/tt-tools-venv
 TT_TOOLS_STAMP := $(TT_TOOLS_VENV)/tt-support-tools-$(TT_TOOLS_REF)
+
+FPGA_DIR       := $(BUILD_DIR)/fpga
+FPGA_PROJECT   := $(FPGA_DIR)/project
+FPGA_CLOCK_MHZ  = $(shell awk 'BEGIN { print $(FPGA_CLOCK_HZ) / 1000000 }')
+MPREMOTE       := $(TT_TOOLS_VENV)/bin/mpremote connect $(FPGA_PORT)
 TT_FPGA        := PATH="$(abspath $(TT_TOOLS_VENV)/bin):$$PATH" $(TT_TOOLS_VENV)/bin/python3 \
                   $(TT_TOOLS_DIR)/tt_fpga.py --project-dir $(FPGA_PROJECT)
 
@@ -134,7 +137,7 @@ fpga-upload: $(TT_TOOLS_STAMP) $(VENV_DIR)/bin/activate
 host: $(VENV_DIR)/bin/activate
 	rm -rf $(HOST_DIR)
 	mkdir -p $(HOST_DIR)/misa
-	cp misa-host/board/misa/*.py $(HOST_DIR)/misa
+	cp -r misa-host/board/misa $(HOST_DIR)
 	$(EXPORT) constants -o $(HOST_DIR)/misa/constants.py
 
 
