@@ -21,7 +21,11 @@ def run_image(board: Board, path: str, limit: int = CYCLE_LIMIT, interrupts: tup
               device_select: int = 0, read_delay: int = 0, tcem_preset: int = 0) -> int:
     memory: PsramModel = PsramModel(device_select, read_delay, tcem_preset)
     memory.load(path)
-    board.boot(memory)
+    board.boot(
+        device_select = memory.device_select,
+        read_delay = memory.read_delay,
+        tcem_preset = memory.tcem_preset
+    )
     start: int = ticks_ms()
     cycles: int = board.run(memory, limit, interrupts)
     elapsed: int = ticks_diff(ticks_ms(), start)
@@ -36,7 +40,7 @@ def run_image(board: Board, path: str, limit: int = CYCLE_LIMIT, interrupts: tup
 
 
 def run(name: str, path: str, tt: object = None, **options: object) -> None:
-    board: Board = Board.connect(name, tt)
+    board: Board = Board.connect(name, tt, pmod = False)
     try:
         run_image(board, path, **options)
     finally:

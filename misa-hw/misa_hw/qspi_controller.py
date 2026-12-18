@@ -76,9 +76,13 @@ READ_FRAME_PERIODS: int = CMD_PERIODS + ADDR_PERIODS + WAIT_PERIODS + BYTE_PERIO
 PAGE_BITS: int = 10
 
 # tCEM is 8 us for the standard grade APS6404L. The tcem counter counts SCK periods of two clocks,
-# so a preset of P periods holds chip select low for at most 8 us at clocks of at least P / 4 us:
-# these are safe at 4.5, 12, 25, and 50 MHz.
+# so a preset of P periods holds chip select low for at most tCEM at clocks of at least 2P / tCEM.
+TCEM_NS: int = 8_000
+CLOCKS_PER_SCK: int = 2
 TCEM_PRESETS: tuple = (18, 48, 100, 200)
+TCEM_MIN_CLOCKS_HZ: tuple = tuple(
+    (periods * CLOCKS_PER_SCK * 1_000_000_000 + TCEM_NS - 1) // TCEM_NS for periods in TCEM_PRESETS
+)
 TCEM_PRESET_BITS: int = 2
 TCEM_MARGIN: int = 4
 

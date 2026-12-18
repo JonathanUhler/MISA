@@ -7,12 +7,13 @@ from pytest import fixture, mark, raises
 from misa_hw.export import ExportError, board_constants, elaborate_verilog, read_tt_info
 from misa_hw.misa_core import CORE_STATE_CODES, CoreState
 from misa_hw.qspi_controller import (
-    QSPI_STATE_CODES, TCEM_PRESETS, ChipSelect, QspiState, ReadDelay
+    ADDR_PERIODS, BYTE_PERIODS, CMD_PERIODS, QSPI_STATE_CODES, TCEM_PRESETS, WAIT_PERIODS,
+    ChipSelect, QspiState, ReadDelay
 )
 from misa_hw.tt_um_misa import (
     DEVICE_SELECT_DECODE, SETTING_READ_DELAY, SETTING_TCEM_PRESET, SYNC_STAGES, UI_BUS_GRANTED,
-    UI_DEVICE_SELECT, UI_INTERRUPT, UI_PAUSE, UI_VIEW, UIO_CS, UIO_SD, DiagView, TtUmMisa,
-    ViewField
+    UI_DEVICE_SELECT, UI_INTERRUPT, UI_PAUSE, UI_VIEW, UIO_CS, UIO_SCK, UIO_SD, DiagView,
+    TtUmMisa, ViewField
 )
 
 
@@ -82,10 +83,24 @@ def write_info(tt_dir: Path, sources: list) -> None:
     (tt_dir / "info.yaml").write_text("\n".join(lines) + "\n")
 
 
+UIO_PIN_MEMBERS: dict = {
+    "SCK": UIO_SCK,
+    **{f"SD{index}": pin for index, pin in enumerate(UIO_SD)},
+    **{f"CS_{select.name}": pin for select, pin in UIO_CS.items()}
+}
+
+NAMED_CLASSES: dict = {
+    "UioPin": UIO_PIN_MEMBERS,
+    "DiagView": {view.name: view.value for view in DiagView},
+    "CoreState": {state.name: code for state, code in CORE_STATE_CODES.items()},
+    "QspiState": {state.name: code for state, code in QSPI_STATE_CODES.items()}
+}
+
+
 def class_members(namespace: dict, name: str) -> dict:
     return {
         member: value for member, value in vars(namespace[name]).items()
-        if not member.startswith("_")
+        if not member.startswith("_") and isinstance(value, (int, str))
     }
 
 
@@ -93,7 +108,7 @@ def bit_slice(bits: object) -> slice:
     return bits if isinstance(bits, slice) else slice(bits, bits + 1)
 
 
-def sd_pads(settings: int) -> int:
+def sd_pins(settings: int) -> int:
     return sum(((settings >> index) & 1) << pin for index, pin in enumerate(UIO_SD))
 
 
@@ -134,7 +149,7 @@ def test_the_tt_info_must_name_exactly_one_source(tmp_path: Path) -> None:
 
 
 def test_the_board_constants_match_the_hardware_tables(constants: dict) -> None:
-    assert class_members(constants, "Inputs") == {
+    assert class_members(constants, "InputPin") == {
         "INTERRUPT": UI_INTERRUPT,
         "BUS_GRANTED": UI_BUS_GRANTED,
         "DEVICE_SELECT_SHIFT": UI_DEVICE_SELECT.start,
@@ -143,7 +158,7 @@ def test_the_board_constants_match_the_hardware_tables(constants: dict) -> None:
         "VIEW_WIDTH": UI_VIEW.stop - UI_VIEW.start,
         "PAUSE": UI_PAUSE
     }
-    assert class_members(constants, "Settings") == {
+    assert class_members(constants, "SettingsPin") == {
         "READ_DELAY_SHIFT": SETTING_READ_DELAY.start,
         "READ_DELAY_WIDTH": SETTING_READ_DELAY.stop - SETTING_READ_DELAY.start,
         "TCEM_PRESET_SHIFT": SETTING_TCEM_PRESET.start,
@@ -153,22 +168,46 @@ def test_the_board_constants_match_the_hardware_tables(constants: dict) -> None:
     assert constants["SYNC_STAGES"] == SYNC_STAGES
     assert constants["UIO_SD"] == UIO_SD
     assert constants["UIO_CS"] == UIO_CS
-    assert constants["DEVICE_SELECT_DECODE"] == DEVICE_SELECT_DECODE
-    assert constants["TCEM_PRESETS"] == TCEM_PRESETS
+    assert class_members(constants, "QspiDelayPeriods") == {
+        "CMD": CMD_PERIODS, "ADDR": ADDR_PERIODS, "WAIT": WAIT_PERIODS, "BYTE": BYTE_PERIODS
+    }
+    assert class_members(constants, "TcemPreset") == {
+        "CLK_FREQ_4_5": 0, "CLK_FREQ_12": 1, "CLK_FREQ_25": 2, "CLK_FREQ_50": 3,
+        "SCK_PERIODS_18": 0, "SCK_PERIODS_48": 1, "SCK_PERIODS_100": 2, "SCK_PERIODS_200": 3
+    }
     assert class_members(constants, "ChipSelect") == {cs.name: cs.value for cs in ChipSelect}
-    assert class_members(constants, "DiagView") == {view.name: view.value for view in DiagView}
     assert class_members(constants, "ViewField") == {field.name: field.value for field in ViewField}
-    assert class_members(constants, "CoreState") == \
-        {state.name: code for state, code in CORE_STATE_CODES.items()}
-    assert class_members(constants, "QspiState") == \
-        {state.name: code for state, code in QSPI_STATE_CODES.items()}
-    assert constants["CORE_STATE_NAMES"] == \
-        {code: state.name for state, code in CORE_STATE_CODES.items()}
-    assert constants["QSPI_STATE_NAMES"] == \
-        {code: state.name for state, code in QSPI_STATE_CODES.items()}
     for view in DiagView:
         widths: list = [width for _, _, width in constants["VIEW_FIELDS"][view]]
         assert sum(widths) == TT_PORTS["uo_out"][1], f"the {view.name} fields are not one byte"
+
+
+@mark.parametrize("name", NAMED_CLASSES)
+def test_each_named_class_maps_between_its_values_and_names(constants: dict, name: str) -> None:
+    named: type = constants[name]
+    members: dict = NAMED_CLASSES[name]
+    assert class_members(constants, name) == members
+    assert named.values() == tuple(sorted(members.values()))
+    for member, value in members.items():
+        assert named.name(value) == member
+        assert named.from_name(member) == value
+    with raises(KeyError):
+        named.name(max(members.values()) + 1)
+    with raises(KeyError):
+        named.from_name("name")
+
+
+def test_the_lookup_methods_match_the_hardware_tables(constants: dict) -> None:
+    from_device_select: object = constants["ChipSelect"].from_device_select
+    sck_periods: object = constants["TcemPreset"].sck_periods
+    assert [from_device_select(code) for code in range(len(DEVICE_SELECT_DECODE))] == \
+        list(DEVICE_SELECT_DECODE)
+    assert [sck_periods(preset) for preset in range(len(TCEM_PRESETS))] == list(TCEM_PRESETS)
+    for lookup, size in ((from_device_select, len(DEVICE_SELECT_DECODE)),
+                         (sck_periods, len(TCEM_PRESETS))):
+        for argument in (-1, size):
+            with raises(KeyError):
+                lookup(argument)
 
 
 @mark.parametrize("function", PACKERS)
@@ -260,7 +299,7 @@ def test_the_board_settings_are_what_the_design_latches(constants: dict) -> None
             settings: int = constants["settings"](
                 read_delay = read_delay.value, tcem_preset = tcem_preset
             )
-            ctx.set(top.uio_in, sd_pads(settings))
+            ctx.set(top.uio_in, sd_pins(settings))
             await clock(ctx, top)
             latched.append((ctx.get(top.qspi_controller.read_delay),
                             ctx.get(top.qspi_controller.tcem_preset)))
@@ -272,7 +311,7 @@ def test_the_board_settings_are_what_the_design_latches(constants: dict) -> None
     assert latched == chosen
 
 
-def test_the_board_decoders_name_each_field_and_pad(constants: dict) -> None:
+def test_the_board_decoders_name_each_field(constants: dict) -> None:
     views: type = constants["DiagView"]
     shifts: dict = {name: shift for name, shift, _ in constants["VIEW_FIELDS"][views.MEMORY_STATUS]}
     status: int = (QSPI_STATE_CODES[QspiState.CMD] << shifts[ViewField.QSPI_STATE]) \
@@ -280,7 +319,6 @@ def test_the_board_decoders_name_each_field_and_pad(constants: dict) -> None:
     assert constants["decode_view"](views.MEMORY_STATUS, status) == \
         "QSPI_STATE=CMD DEVICE_SELECT=0x0 BUS_CLAIM=0x0 RING=0x1"
     assert constants["decode_view"](views.PC_HI, 0xAB) == "PC_HI=0xab"
-    assert constants["decode_pads"](1 << UIO_CS[ChipSelect.FLASH]) == \
-        "CS_FLASH=1 SD0=0 SD1=0 SCK=0 SD2=0 SD3=0 CS_RAM_A=0 CS_RAM_B=0"
+    assert constants["decode_field"](ViewField.QSPI_STATE, 0xF) == "0xf"
     with raises(ValueError, match = "has no field PC_LO"):
         constants["view_field"](views.PC_HI, 0, ViewField.PC_LO)

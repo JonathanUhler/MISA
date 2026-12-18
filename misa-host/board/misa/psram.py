@@ -1,5 +1,5 @@
-from misa.constants import DEVICE_SELECT_DECODE, TCEM_PRESETS, UIO_CS
-from misa.pads import PAD_NIBBLES, SCK_MASK
+from misa.constants import UIO_CS, ChipSelect, TcemPreset
+from misa.uiobus import CS_MASK, UIO_PINS_TO_NIBBLE, SCK_MASK
 
 
 MEMORY_SIZE: int = 0x10000
@@ -39,17 +39,14 @@ class PsramModel:
         self.read_delay: int = read_delay
         self.tcem_preset: int = tcem_preset
         self.memory: bytearray = bytearray(MEMORY_SIZE)
-        self.cs_mask: int = 1 << UIO_CS[DEVICE_SELECT_DECODE[device_select]]
-        self.other_cs: int = 0
-        for pin in UIO_CS.values():
-            self.other_cs |= 1 << pin
-        self.other_cs &= ~self.cs_mask
+        self.cs_mask: int = 1 << UIO_CS[ChipSelect.from_device_select(device_select)]
+        self.other_cs: int = CS_MASK & ~self.cs_mask
         # No PSRAM is attached, so tCEM does not apply, but the controller still promises to
         # close every frame within its preset.
-        self.max_select: int = 2 * TCEM_PRESETS[tcem_preset]
+        self.max_select: int = 2 * TcemPreset.sck_periods(tcem_preset)
         self.cycle: int = 0
         self.frames: int = 0
-        self.last_pads: int = 0xFF
+        self.last_uio: int = 0xFF
         self.close_frame()
 
 
@@ -90,23 +87,23 @@ class PsramModel:
         return PsramError(f"cycle {self.cycle}: {message} ({self.describe()})")
 
 
-    def step(self, pads: int) -> int:
-        if ((pads & self.other_cs) != self.other_cs):
+    def step(self, uio: int) -> int:
+        if ((uio & self.other_cs) != self.other_cs):
             raise self.error("a chip select other than the PSRAM's went low")
-        if (pads & self.cs_mask):
+        if (uio & self.cs_mask):
             if (self.phase != Phase.IDLE):
                 self.deselect()
         else:
             if (self.phase == Phase.IDLE):
-                self.select(pads)
-            self.clock(pads)
-        self.last_pads = pads
+                self.select(uio)
+            self.clock(uio)
+        self.last_uio = uio
         self.cycle += 1
         return self.out if (self.driving) else None
 
 
-    def select(self, pads: int) -> None:
-        if (pads & SCK_MASK):
+    def select(self, uio: int) -> None:
+        if (uio & SCK_MASK):
             raise self.error("CS fell with SCK high, but SPI mode 0 needs SCK low")
         self.phase = Phase.COMMAND
         self.start = self.cycle
@@ -121,12 +118,12 @@ class PsramModel:
         self.close_frame()
 
 
-    def clock(self, pads: int) -> None:
-        sck: int = pads & SCK_MASK
-        last_sck: int = self.last_pads & SCK_MASK
+    def clock(self, uio: int) -> None:
+        sck: int = uio & SCK_MASK
+        last_sck: int = self.last_uio & SCK_MASK
         if (sck and not last_sck):
             # The device samples the levels the master set up before this edge.
-            self.rising(PAD_NIBBLES[self.last_pads])
+            self.rising(UIO_PINS_TO_NIBBLE[self.last_uio])
         elif (last_sck and not sck):
             self.falling()
         self.selected_cycles += 1
