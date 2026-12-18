@@ -26,6 +26,9 @@ UI_DEVICE_SELECT: slice = slice(2, 4)
 UI_VIEW: slice = slice(4, 7)
 UI_PAUSE: int = 7
 
+# The flip-flops that the ui_in bits with a synchronizer (bus_granted and pause) pass through.
+SYNC_STAGES: int = 2
+
 DEVICE_SELECT_DECODE: tuple = (
     ChipSelect.RAM_A, ChipSelect.RAM_B, ChipSelect.FLASH, ChipSelect.RAM_A
 )
@@ -121,13 +124,14 @@ class TtUmMisa(Component):
         ]
 
         m.submodules.bus_granted_sync = FFSynchronizer(
-            self.ui_in[UI_BUS_GRANTED], self.qspi_controller.bus_granted, init = 0
+            self.ui_in[UI_BUS_GRANTED], self.qspi_controller.bus_granted, init = 0,
+            stages = SYNC_STAGES
         )
 
 
     def elaborate_run_control(self, m: Module) -> None:
         m.submodules.pause_sync = FFSynchronizer(
-            self.ui_in[UI_PAUSE], self.misa_core.pause, init = 0
+            self.ui_in[UI_PAUSE], self.misa_core.pause, init = 0, stages = SYNC_STAGES
         )
 
 

@@ -15,7 +15,7 @@ from .qspi_controller import (
     WAIT_PERIODS, ChipSelect, QspiCmd, ReadDelay
 )
 from .tt_um_misa import (
-    DEVICE_SELECT_DECODE, SETTING_READ_DELAY, SETTING_TCEM_PRESET, UI_BUS_GRANTED,
+    DEVICE_SELECT_DECODE, SETTING_READ_DELAY, SETTING_TCEM_PRESET, SYNC_STAGES, UI_BUS_GRANTED,
     UI_DEVICE_SELECT, UI_INTERRUPT, UI_PAUSE, UI_VIEW, UIO_CS, UIO_SCK, UIO_SD, DiagView, TtUmMisa,
     ViewField
 )
@@ -236,7 +236,7 @@ def view_layouts() -> dict:
 
 def board_constants(clock_hz: int) -> str:
     pins: dict = {"UIO_SCK": UIO_SCK}
-    clocking: dict = {"CLOCK_HZ": clock_hz}
+    clocking: dict = {"CLOCK_HZ": clock_hz, "SYNC_STAGES": SYNC_STAGES}
     frames: dict = {
         "CMD_PERIODS": CMD_PERIODS,
         "ADDR_PERIODS": ADDR_PERIODS,

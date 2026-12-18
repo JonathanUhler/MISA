@@ -75,7 +75,7 @@ class Board:
         self.tt.ui_in.value = 0
         self.ui_in = 0
         if (stuck != 0):
-            raise BoardError(f"ui_in bits {hex(stuck)} are begin driven spuriously")
+            raise BoardError(f"ui_in bits {hex(stuck)} are being driven spuriously")
 
 
     def boot(self, memory: object = None, pause: int = 0) -> None:
@@ -105,9 +105,8 @@ class Board:
 
 
     def set_ui_in(self, ui_in: int) -> None:
-        if (ui_in != self.ui_in):
-            self.tt.ui_in.value = ui_in
-            self.ui_in = ui_in
+        self.tt.ui_in.value = ui_in
+        self.ui_in = ui_in
 
 
     def pause(self) -> None:
@@ -147,9 +146,12 @@ class Board:
 
 
     def get_uo_out(self, view: int = None) -> int:
-        if (view is not None):
-            self.tt.ui_in.value = (self.ui_in & ~self.VIEW_BITS) | inputs(view = view)
-        return int(self.tt.uo_out.value)
+        if (view is None):
+            return int(self.tt.uo_out.value)
+        self.tt.ui_in.value = (self.ui_in & ~self.VIEW_BITS) | inputs(view = view)
+        value: int = int(self.tt.uo_out.value)
+        self.tt.ui_in.value = self.ui_in
+        return value
 
 
     def get_uio_out(self) -> int:
@@ -157,16 +159,12 @@ class Board:
 
 
     def get_view_field(self, view: int, name: str) -> int:
-        value: int = self.get_uo_out(view)
-        self.tt.ui_in.value = self.ui_in
-        return view_field(view, value, name)
+        return view_field(view, self.get_uo_out(view), name)
 
 
     def get_view_word(self, low_view: int, high_view: int) -> int:
         # The halves are two reads, so while the clock runs they can come from different cycles
-        word: int = self.get_uo_out(low_view) | (self.get_uo_out(high_view) << 8)
-        self.tt.ui_in.value = self.ui_in
-        return word
+        return self.get_uo_out(low_view) | (self.get_uo_out(high_view) << 8)
 
 
     def get_core_state(self) -> int:
@@ -230,7 +228,6 @@ class Board:
         row: bytearray = bytearray(len(VIEW_FIELDS) + 1)
         for view in range(len(VIEW_FIELDS)):
             row[view] = self.get_uo_out(view)
-        self.tt.ui_in.value = self.ui_in
         row[-1] = self.get_uio_out()
         return bytes(row)
 

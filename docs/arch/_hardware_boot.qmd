@@ -36,14 +36,20 @@ to load the reset vector from memory:
 To stop the core before it runs its first instruction, hold `ui_in[7]` high throughout the steps
 above (see Pausing the Core below).
 
+The reset is synchronous, so a design that is already running keeps driving the memory bus until it
+a rising clock edge with `rst_n` low occurs. To boot again, the host holds `rst_n` low for at least
+one rising clock edge before it drives any memory bus pin in step 3.
+
 #### Revoking the Bus
 
 The memory controller checks `bus_granted` every time it is idle, so the host may revoke access to
 the bus at any time, for example to inspect memory. After lowering `ui_in[1]`, the host must wait
-until `bus_claim` (in the `MEMORY_STATUS` diagnostic view) is low before it drives any memory bus
-pin. The diagnostics are driven combinationally, so the host can set `ui_in[6:4]` and see whether
-the design has released the bus without stepping the clock. To grant the bus again, the host stops
-driving every memory bus pin and raises `ui_in[1]`, as in steps 4 and 5 above.
+until `bus_claim` (in the `MEMORY_STATUS` diagnostic view) is low, and until `ui_in[1]` has been low
+for two clocks, before it drives any memory bus pin. Until then a grant raised just before can still
+be in the synchronizer, and the controller can still claim the bus. The diagnostics are driven
+combinationally, so the host can set `ui_in[6:4]` and see whether the design has released the bus
+without stepping the clock. To grant the bus again, the host stops driving every memory bus pin and
+raises `ui_in[1]`, as in steps 4 and 5 above.
 
 Revoking the bus does not affect the core's state. The core simply stalls the next time it makes a
 memory request, until the bus is granted again. To stop the core at an instruction boundary instead,

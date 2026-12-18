@@ -10,7 +10,7 @@ from misa_hw.qspi_controller import (
     QSPI_STATE_CODES, TCEM_PRESETS, ChipSelect, QspiState, ReadDelay
 )
 from misa_hw.tt_um_misa import (
-    DEVICE_SELECT_DECODE, SETTING_READ_DELAY, SETTING_TCEM_PRESET, UI_BUS_GRANTED,
+    DEVICE_SELECT_DECODE, SETTING_READ_DELAY, SETTING_TCEM_PRESET, SYNC_STAGES, UI_BUS_GRANTED,
     UI_DEVICE_SELECT, UI_INTERRUPT, UI_PAUSE, UI_VIEW, UIO_CS, UIO_SD, DiagView, TtUmMisa,
     ViewField
 )
@@ -150,6 +150,7 @@ def test_the_board_constants_match_the_hardware_tables(constants: dict) -> None:
         "TCEM_PRESET_WIDTH": SETTING_TCEM_PRESET.stop - SETTING_TCEM_PRESET.start
     }
     assert constants["CLOCK_HZ"] == BOARD_CLOCK_HZ
+    assert constants["SYNC_STAGES"] == SYNC_STAGES
     assert constants["UIO_SD"] == UIO_SD
     assert constants["UIO_CS"] == UIO_CS
     assert constants["DEVICE_SELECT_DECODE"] == DEVICE_SELECT_DECODE
