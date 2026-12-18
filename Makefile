@@ -154,7 +154,7 @@ host-upload: host $(TT_TOOLS_STAMP)
 fpga-run: host-upload
 	@test -n "$(FPGA_IMAGE)" || { echo "fpga-run needs FPGA_IMAGE=<64-KiB-image>"; exit 1; }
 	$(MPREMOTE) cp $(FPGA_IMAGE) :$(HOST_IMAGE)
-	$(MPREMOTE) exec "from misa.run import run; run('$(FPGA_NAME)', '$(HOST_IMAGE)'$(if \
+	$(MPREMOTE) exec "from misa.constants import *; from misa.run import run; run('$(FPGA_NAME)', '$(HOST_IMAGE)'$(if \
 	    $(FPGA_RUN_ARGS),$(comma) $(FPGA_RUN_ARGS)))"
 
 
