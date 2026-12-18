@@ -11,12 +11,13 @@ from amaranth.hdl import Fragment
 from .grammar import CntxtField, FaultKind
 from .misa_core import CORE_STATE_CODES
 from .qspi_controller import (
-    ADDR_PERIODS, BYTE_PERIODS, CMD_PERIODS, PAGE_BITS, QSPI_STATE_CODES, TCEM_PRESETS,
-    WAIT_PERIODS, ChipSelect, QspiCmd, ReadDelay
+    ADDR_PERIODS, BYTE_PERIODS, CMD_PERIODS, PAGE_BITS, QSPI_STATE_CODES, TCEM_MIN_CLOCKS_HZ,
+    TCEM_PRESETS, WAIT_PERIODS, ChipSelect, QspiCmd, ReadDelay
 )
 from .tt_um_misa import (
-    DEVICE_SELECT_DECODE, SETTING_READ_DELAY, SETTING_TCEM_PRESET, UI_BUS_GRANTED,
-    UI_DEVICE_SELECT, UI_INTERRUPT, UI_VIEW, UIO_CS, UIO_SCK, UIO_SD, DiagView, TtUmMisa, ViewField
+    DEVICE_SELECT_DECODE, SETTING_READ_DELAY, SETTING_TCEM_PRESET, SYNC_STAGES, UI_BUS_GRANTED,
+    UI_DEVICE_SELECT, UI_INTERRUPT, UI_PAUSE, UI_VIEW, UIO_CS, UIO_SCK, UIO_SD, DiagView, TtUmMisa,
+    ViewField
 )
 
 
@@ -38,10 +39,80 @@ CONST_SHIM: tuple = (
 )
 
 UIO_PINS: int = 8
-VALUE_NAME_TABLES: dict = {
-    ViewField.CORE_STATE: "CORE_STATE_NAMES",
-    ViewField.QSPI_STATE: "QSPI_STATE_NAMES"
+VALUE_NAME_CLASSES: dict = {
+    ViewField.CORE_STATE: "CoreState",
+    ViewField.QSPI_STATE: "QspiState"
 }
+
+# These classes name their values through NAMED_BASE, a base class of lookups into tables that each
+# class carries, because MicroPython has no enum.
+NAMED_CLASSES: tuple = ("UioPin", "DiagView", "CoreState", "QspiState")
+NAMED_BASE: str = "_NamedValues"
+NAMED_BASE_CLASS: str = f'''
+class {NAMED_BASE}:
+    _NAMES = {{}}
+    _VALUES = {{}}
+
+    @classmethod
+    def name(cls, value: int) -> str:
+        return cls._NAMES[value]
+
+    @classmethod
+    def from_name(cls, name: str) -> int:
+        return cls._VALUES[name]
+
+    @classmethod
+    def values(cls) -> tuple:
+        # MicroPython does not keep a dict's insertion order, so sort the values.
+        return tuple(sorted(cls._NAMES))
+'''
+
+# Each packer is a class of bit positions, as UI_* and SETTING_* give them, and a function that
+# takes every field as a keyword argument and packs them into one value.
+PACKERS: tuple = (
+    ("InputPin", "inputs", {
+        "INTERRUPT": UI_INTERRUPT,
+        "BUS_GRANTED": UI_BUS_GRANTED,
+        "DEVICE_SELECT": UI_DEVICE_SELECT,
+        "VIEW": UI_VIEW,
+        "PAUSE": UI_PAUSE
+    }),
+    ("SettingsPin", "settings", {
+        "READ_DELAY": SETTING_READ_DELAY,
+        "TCEM_PRESET": SETTING_TCEM_PRESET
+    })
+)
+
+BOARD_FUNCTIONS: str = '''
+def field_bits(name: str, value: int, shift: int, width: int) -> int:
+    if ((value >> width) != 0):
+        raise ValueError(f"{name} = {value} does not fit in {width} bits")
+    return value << shift
+
+
+def view_field(view: int, value: int, name: str) -> int:
+    for field, shift, width in VIEW_FIELDS[view]:
+        if (field == name):
+            return (value >> shift) & ((1 << width) - 1)
+    raise ValueError(f"view {DiagView.name(view)} has no field {name}")
+
+
+def decode_field(name: str, value: int) -> str:
+    named: type = FIELD_VALUE_CLASSES.get(name)
+    if (named is not None):
+        try:
+            return named.name(value)
+        except KeyError:
+            pass
+    return hex(value)
+
+
+def decode_view(view: int, value: int) -> str:
+    fields: list = []
+    for name, _, _ in VIEW_FIELDS[view]:
+        fields.append(name + "=" + decode_field(name, view_field(view, value, name)))
+    return " ".join(fields)
+'''
 
 
 class ExportError(Exception):
@@ -110,20 +181,88 @@ def field_constants(name: str, bits: slice) -> dict:
     return {f"{name}_SHIFT": bits.start, f"{name}_WIDTH": bits.stop - bits.start}
 
 
+def packer_members(fields: dict) -> dict:
+    members: dict = {}
+    for name, bits in fields.items():
+        members.update(field_constants(name, bits) if isinstance(bits, slice) else {name: bits})
+    return members
+
+
+def packer_lines(class_name: str, function: str, fields: dict) -> list:
+    parameters: str = ",\n".join([f"    {name.lower()}: int = 0" for name in fields])
+    lines: list = [f"def {function}(", "    *,", parameters, ") -> int:", "    return ("]
+    for index, (name, bits) in enumerate(fields.items()):
+        position: str = (
+            f"{class_name}.{name}_SHIFT, {class_name}.{name}_WIDTH" if isinstance(bits, slice)
+            else f"{class_name}.{name}, 1"
+        )
+        operator: str = "| " if index > 0 else ""
+        lines.append(f'        {operator}field_bits("{name.lower()}", {name.lower()}, {position})')
+    return [*lines, "    )"]
+
+
 def enum_members(enum: type) -> dict:
     return {member.name: member.value for member in enum}
 
 
-def class_lines(name: str, members: dict, value_format: str) -> list:
+def mhz_name(hz: int) -> str:
+    return f"{hz / 1_000_000:g}".replace(".", "_")
+
+
+def tcem_clock_names() -> list:
+    return [f"CLK_FREQ_{mhz_name(hz)}" for hz in TCEM_MIN_CLOCKS_HZ]
+
+
+def tcem_preset_members() -> dict:
+    members: dict = {name: preset for preset, name in enumerate(tcem_clock_names())}
+    for preset, periods in enumerate(TCEM_PRESETS):
+        members[f"SCK_PERIODS_{periods}"] = preset
+    return members
+
+
+def lookup_method_lines(method: str, argument: str, entries: list) -> list:
+    return [
+        "",
+        "    @staticmethod",
+        f"    def {method}({argument}: int) -> int:",
+        "        return {",
+        *[f"            {entry}," for entry in entries],
+        f"        }}[{argument}]"
+    ]
+
+
+def device_select_lines() -> list:
+    return lookup_method_lines("from_device_select", "device_select", [
+        f"{code}: ChipSelect.{select.name}" for code, select in enumerate(DEVICE_SELECT_DECODE)
+    ])
+
+
+def sck_periods_lines() -> list:
+    return lookup_method_lines("sck_periods", "preset", [
+        f"TcemPreset.{name}: {periods}" for name, periods in zip(tcem_clock_names(), TCEM_PRESETS)
+    ])
+
+
+def named_lines(members: dict) -> list:
+    return [
+        "",
+        *table_lines("_NAMES", [f'{value}: "{name}"' for name, value in members.items()], "    "),
+        *table_lines("_VALUES", [f'"{name}": {value}' for name, value in members.items()], "    ")
+    ]
+
+
+def class_lines(name: str, members: dict, value_format: str, base: str = None) -> list:
     width: int = max(len(member) for member in members)
-    lines: list = [f"class {name}:"]
+    lines: list = [f"class {name}:" if (base is None) else f"class {name}({base}):"]
     for member, value in members.items():
         lines.append(f"    {member.ljust(width)} = {value_format.format(value)}")
     return lines
 
 
-def table_lines(name: str, entries: list) -> list:
-    return [f"{name} = {{", *[f"    {entry}," for entry in entries], "}"]
+def table_lines(name: str, entries: list, indent: str = "") -> list:
+    return [
+        f"{indent}{name} = {{", *[f"{indent}    {entry}," for entry in entries], f"{indent}}}"
+    ]
 
 
 def tuple_text(items: list) -> str:
@@ -134,11 +273,7 @@ def layout_text(layout: tuple) -> str:
     return tuple_text([f'("{name}", {shift}, {width})' for name, shift, width in layout])
 
 
-def names_lines(table: str, class_name: str, names: dict) -> list:
-    return table_lines(table, [f'{class_name}.{name}: "{name}"' for name in names])
-
-
-def uio_names() -> tuple:
+def uio_pin_members() -> dict:
     names: list = [None] * UIO_PINS
     names[UIO_SCK] = "SCK"
     for index, pin in enumerate(UIO_SD):
@@ -148,7 +283,7 @@ def uio_names() -> tuple:
     if (None in names):
         raise ExportError(f"uio pins {[pin for pin, name in enumerate(names) if name is None]} "
                           f"have no Pmod signal")
-    return tuple(names)
+    return {name: pin for pin, name in enumerate(names)}
 
 
 def view_layouts() -> dict:
@@ -165,68 +300,66 @@ def view_layouts() -> dict:
     return layouts
 
 
-def board_constants() -> str:
-    pins: dict = {
-        "UI_INTERRUPT": UI_INTERRUPT,
-        "UI_BUS_GRANTED": UI_BUS_GRANTED,
-        **field_constants("UI_DEVICE_SELECT", UI_DEVICE_SELECT),
-        **field_constants("UI_VIEW", UI_VIEW),
-        "UIO_SCK": UIO_SCK,
-        **field_constants("SETTING_READ_DELAY", SETTING_READ_DELAY),
-        **field_constants("SETTING_TCEM_PRESET", SETTING_TCEM_PRESET)
-    }
-    frames: dict = {
-        "CMD_PERIODS": CMD_PERIODS,
-        "ADDR_PERIODS": ADDR_PERIODS,
-        "WAIT_PERIODS": WAIT_PERIODS,
-        "BYTE_PERIODS": BYTE_PERIODS,
-        "PAGE_BITS": PAGE_BITS
+def board_constants(clock_hz: int) -> str:
+    clocking: dict = {"CLOCK_HZ": clock_hz, "SYNC_STAGES": SYNC_STAGES}
+    memory: dict = {"PAGE_BITS": PAGE_BITS}
+    uio_pins: dict = uio_pin_members()
+    pin_names: dict = {pin: name for name, pin in uio_pins.items()}
+    delay_periods: dict = {
+        "CMD": CMD_PERIODS,
+        "ADDR": ADDR_PERIODS,
+        "WAIT": WAIT_PERIODS,
+        "BYTE": BYTE_PERIODS
     }
     core_states: dict = {state.name: code for state, code in CORE_STATE_CODES.items()}
     qspi_states: dict = {state.name: code for state, code in QSPI_STATE_CODES.items()}
     classes: tuple = (
+        *[(name, packer_members(fields), "{}") for name, _, fields in PACKERS],
+        ("UioPin", uio_pins, "{}"),
         ("ChipSelect", enum_members(ChipSelect), "{}"),
         ("ReadDelay", enum_members(ReadDelay), "0b{:02b}"),
+        ("TcemPreset", tcem_preset_members(), "{}"),
+        ("QspiDelayPeriods", delay_periods, "{}"),
         ("QspiCmd", enum_members(QspiCmd), "0x{:02X}"),
         ("DiagView", enum_members(DiagView), "{}"),
+        ("ViewField", enum_members(ViewField), '"{}"'),
         ("CoreState", core_states, "{}"),
         ("QspiState", qspi_states, "{}"),
         ("FaultKind", enum_members(FaultKind), "0b{:06b}"),
         ("CntxtField", enum_members(CntxtField), "0x{:04X}")
     )
 
+    methods: dict = {"ChipSelect": device_select_lines(), "TcemPreset": sck_periods_lines()}
+
     lines: list = [f"# {GENERATED_NOTICE}", *CONST_SHIM, "", ""]
-    lines += [*const_lines(pins), "", *const_lines(frames)]
+    lines += [*const_lines(clocking), "", *const_lines(memory)]
+    lines += ["", "", *NAMED_BASE_CLASS.strip().splitlines()]
     for name, members, value_format in classes:
-        lines += ["", "", *class_lines(name, members, value_format)]
+        named: bool = name in NAMED_CLASSES
+        lines += ["", "", *class_lines(name, members, value_format, NAMED_BASE if named else None)]
+        lines += [*(named_lines(members) if named else ()), *methods.get(name, ())]
     lines += ["", ""]
 
-    decode: list = [f"ChipSelect.{select.name}" for select in DEVICE_SELECT_DECODE]
-    pin_names: list = [f'"{name}"' for name in uio_names()]
-    lines += [f"UIO_SD = {tuple_text([str(pin) for pin in UIO_SD])}", ""]
-    lines += table_lines("UIO_CS", [f"ChipSelect.{cs.name}: {pin}" for cs, pin in UIO_CS.items()])
-    lines += [
-        "",
-        f"UIO_NAMES = {tuple_text(pin_names)}",
-        f"DEVICE_SELECT_DECODE = {tuple_text(decode)}",
-        f"TCEM_PRESETS = {tuple_text([str(periods) for periods in TCEM_PRESETS])}",
-        ""
-    ]
-    lines += [*names_lines("CORE_STATE_NAMES", "CoreState", core_states), ""]
-    lines += [*names_lines("QSPI_STATE_NAMES", "QspiState", qspi_states), ""]
-    lines += [*names_lines("VIEW_NAMES", "DiagView", enum_members(DiagView)), ""]
+    lines += [f"UIO_SD = {tuple_text([f'UioPin.{pin_names[pin]}' for pin in UIO_SD])}", ""]
+    lines += table_lines("UIO_CS", [
+        f"ChipSelect.{cs.name}: UioPin.{pin_names[pin]}" for cs, pin in UIO_CS.items()
+    ])
+    lines += [""]
     lines += table_lines("VIEW_FIELDS", [
         f"DiagView.{view.name}: {layout_text(layout)}" for view, layout in view_layouts().items()
     ])                                           
-    lines += table_lines("FIELD_VALUE_NAMES", [
-        f'"{field.value}": {table}' for field, table in VALUE_NAME_TABLES.items()
-    ])
+    lines += ["", *table_lines("FIELD_VALUE_CLASSES", [
+        f'"{field.value}": {class_name}' for field, class_name in VALUE_NAME_CLASSES.items()
+    ])]
+    lines += ["", "", *BOARD_FUNCTIONS.strip().splitlines()]
+    for name, function, fields in PACKERS:
+        lines += ["", "", *packer_lines(name, function, fields)]
     return "\n".join(lines) + "\n"
 
 
-def export_constants(output: Path) -> None:
+def export_constants(output: Path, clock_hz: int) -> None:
     output.parent.mkdir(parents = True, exist_ok = True)
-    output.write_text(board_constants())
+    output.write_text(board_constants(clock_hz))
 
 
 def main(argv: list = None) -> int:
@@ -266,7 +399,11 @@ def main(argv: list = None) -> int:
     )
     constants_parser.add_argument("-o", "--output", type = Path, required = True,
                                   metavar = "<file>", help = "the module to write")
-    constants_parser.set_defaults(handler = lambda args: export_constants(args.output))
+    constants_parser.add_argument("--clock-hz", type = int, required = True, metavar = "<hz>",
+                                  help = "the clock the board runs the design at by default")
+    constants_parser.set_defaults(
+        handler = lambda args: export_constants(args.output, args.clock_hz)
+    )
 
     args: Namespace = parser.parse_args(argv)
     try:

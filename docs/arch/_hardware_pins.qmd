@@ -16,15 +16,15 @@ SD1):
 | `uio[7]` | CS2, RAM B | `cs_n[ChipSelect.RAM_B]` |
 
 The input-only pins are used for interrupt requests, the bus grant, selecting the Pmod device to
-address, and a selector for which diagnostic view appears on the output-only pins:
+address, a selector for which diagnostic view appears on the output-only pins, and pausing the core:
 
 | Pin | Purpose |
 |-------------|------------------------------------------------------------------------------------|
 | `ui_in[0]` | The active-high interrupt request.  |
-| `ui_in[1]` | The memory device bus grant, described under Memory Device Ownership above.  |
+| `ui_in[1]` | The memory device bus grant, described under Boot Process.  |
 | `ui_in[3:2]`| The memory device to address: 00 = RAM A, 01 = RAM B, 10 = flash, 11 = RAM A (again).  |
 | `ui_in[6:4]`| Which diagnostic view to present on `uo_out`.  |
-| `ui_in[7]` | Reserved.  |
+| `ui_in[7]` | The active-high pause request, described under Boot Process.  |
 
 #### Memory Settings
 
@@ -195,6 +195,7 @@ encodings.
 | 20 | `HALTED` |
 | 21 | `TRAP_LINK` |
 | 22 | `TRAP_ENTER` |
+| 23 | `PAUSED` |
 
 
 `QspiController.state_data`:

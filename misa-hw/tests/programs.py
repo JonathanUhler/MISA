@@ -25,6 +25,8 @@ MACRO: re.Pattern = re.compile(r"#macro\s+([A-Za-z_][A-Za-z0-9_]*)\s+(\S+)\s*#en
 
 FAULT_TAG: str = "FAULT_TAG"
 
+INTTEST_PIN_STEP: int = 20
+
 HALT_WORD: int = 0x0000
 
 VECTOR_TABLE_LO: int = 0xFFF0

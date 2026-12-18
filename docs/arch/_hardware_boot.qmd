@@ -1,34 +1,86 @@
 ### Boot Process
 
-Coming soon...
+`misa-hw` has several mandatory and optional initialization steps before it can begin running
+programs, which are mostly related to how the design interfaces with external memory.
 
-<!--
-### Memory Device Ownership and Boot Flow MARK: MOVE TO BOOT SECTION BELOW
+The recommended PSRAM memory is volatile and contains no boot ROM, so the host on the Tiny Tapeout
+demonstration board is responsible for placing a program into memory before releasing the memory bus
+to the design. The host and design have shared access to the attached memory through the
+bidirectional bus, so the host uses `ui_in[1]` (`bus_granted`) to grant or revoke the design's
+permission to drive the bidirectional pins.
 
-The PSRAM on the Pmod is volatile and the design contains no boot ROM, so a program has to be placed
-into it by the host on the Tiny Tapeout demo board before the design's reset is released. The host
-and the design share one bus with the attached memory, so the design's `ui_in[1]` pin is used by the
-host to grant or revoke the design's access to the bus.
+The design itself is not capable of resetting, identifying, or otherwise configuring the memory
+device. The host is responsible for initializing it, as the `QspiController` architecture section
+describes.
 
-The design is booted with the following steps:
+#### Booting the Design
 
-1. Power is applied. The host holds `rst_n` low and owns the memory bus. The design loops in
-   `BUS_RELEASED`, which does not drive any of the memory bus pins, and drives `bus_claim` low.
-2. The host owns the memory bus. After initializing the memory, the host holds every chip select
-   high and drives the memory settings onto the data lines (see Memory Settings). It releases
-   `rst_n` at least one clock later, and keeps driving the settings for at least one more clock.
-3. The host stops driving any of the memory bus pins, and drives `bus_granted` high.
-4. The design now owns the memory bus. The memory controller state machine advances to `IDLE`,
-   drives `bus_claim` high, and begins serving memory transactions to the core.
-   
-As stated in the prior subsection, the design never resets, identifies, or otherwise configures the
-memory device. The host is responsible for initializing the memory in step 1 above.
+The following steps must be performed in order to boot the design to the point where it can attempt
+to load the reset vector from memory:
 
-The `bus_granted` pin is checked by the memory controller every time it enters the `IDLE` state, so
-the host may revoke access to the bus at any time (e.g. to inspect memory). The host must wait until
-`bus_claim` is low before driving any of the memory bus pins. The bus can be re-granted to the
-design using the steps from above. Revoking access to the bus does not affect the core's state, and
-will simply cause the core to stall the next time it attempts to perform a memory transaction with
-the memory controller. The data lines the host drives while it holds the bus do not change the
-memory settings; only a reset does.
--->
+1. Power is applied. The host must hold `rst_n` and `ui_in[1]` low; the host owns the memory
+   bus. The memory controller stays in `BUS_RELEASED`, where it drives none of the memory bus pins
+   and holds `bus_claim` low.
+2. The host initializes the memory. It resets the device, enables quad mode, and writes the program.
+3. With every chip select high, the host drives the memory settings onto the bidirectional bus (see
+   Memory Settings) for at least one rising clock edge while `rst_n` is still low and `ui_in[1]` is
+   still low. It then releases reset (driving `rst_n` high), keeps `ui_in[1]` low, and keeps driving
+   the settings for at least one more clock.
+4. The host stops driving every bidirectional pin, and then raises `ui_in[1]` to grant the design
+   access to the memory bus. Nothing drives the chip selects until the design claims the bus, so
+   pull-ups must hold them high.
+5. The memory controller sees `ui_in[1]` two clocks later through a two flip-flop synchronizer. On
+   the next clock it moves to `IDLE` and raises `bus_claim`, and it then serves the core's first
+   memory request to read the reset vector.
+
+To stop the core before it runs its first instruction, hold `ui_in[7]` high throughout the steps
+above (see Pausing the Core below).
+
+The reset is synchronous, so a design that is already running keeps driving the memory bus until it
+a rising clock edge with `rst_n` low occurs. To boot again, the host holds `rst_n` low for at least
+one rising clock edge before it drives any memory bus pin in step 3.
+
+#### Revoking the Bus
+
+The memory controller checks `bus_granted` every time it is idle, so the host may revoke access to
+the bus at any time, for example to inspect memory. After lowering `ui_in[1]`, the host must wait
+until `bus_claim` (in the `MEMORY_STATUS` diagnostic view) is low, and until `ui_in[1]` has been low
+for two clocks, before it drives any memory bus pin. Until then a grant raised just before can still
+be in the synchronizer, and the controller can still claim the bus. The diagnostics are driven
+combinationally, so the host can set `ui_in[6:4]` and see whether the design has released the bus
+without stepping the clock. To grant the bus again, the host stops driving every memory bus pin and
+raises `ui_in[1]`, as in steps 4 and 5 above.
+
+Revoking the bus does not affect the core's state. The core simply stalls the next time it makes a
+memory request, until the bus is granted again. To stop the core at an instruction boundary instead,
+pause it first (see Pausing the Core) before revoking the bus. The data lines the host drives while
+it holds the bus do not change the memory settings.
+
+#### Pausing the Core
+
+The core observes `ui_in[7]` two clocks after it changes. When high, the core's state machine stops
+advancing at its next instruction boundary, as described under Pausing in the `MisaCore`
+architecture section. `CORE_STATUS` reports `PAUSED` once the core has paused.
+
+Note that a paused core is not the same as a halted core. While `ui_in[7]` is high the core's state
+machine will self-loop in `PAUSED`, but the clock otherwise continues to drive combinational logic,
+which is generally limited to latching pending interrupts. The clock **should** continue to be
+driven while the design still claims the memory bus in order to ensure that the memory controller
+closes any open burst before the PSRAM $t_{CEM}$ expires.
+
+To stop the clock as well:
+
+1. With the clock running, raise `ui_in[7]` and wait for `CORE_STATUS` to report `PAUSED` or
+   `HALTED`.
+2. Lower `ui_in[1]` and wait for `bus_claim` (in `MEMORY_STATUS`) to fall. This closes an open burst
+   at once, and discards the controller's prefetched byte, so the core next reads whatever the host
+   leaves in memory.
+3. Stop the clock.
+
+To resume, start the clock, raise `ui_in[1]`, and lower `ui_in[7]`.
+
+To run exactly one instruction from a stopped, paused core, raise `ui_in[1]` and lower `ui_in[7]`,
+then step the clock until `CORE_STATUS` reports `FETCH_LO`. The controller has not yet seen
+the fetch request, so every chip select is still high. Then raise `ui_in[7]` again and start the
+clock. The core finishes the instruction at full speed and pauses again at the next boundary,
+because the synchronizer delay is shorter than any instruction.

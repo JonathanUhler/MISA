@@ -162,14 +162,14 @@ and attempt to fetch the first instruction. The spurious fetch at `0xFFFF` will 
 fault, which can be observed in the `CAUSE` and `FAULT` registers on the last cycle of the demo:
 
 ```
-  i = 37  |    CORE_STATUS:  CORE_STATE=VECTOR_LO IN_SC=0x0 IN_IR=0x0 PEND_IR=0x0
-  i = 37  |       CAUSE_LO:  CAUSE_LO=0xa
-  i = 37  |       CAUSE_HI:  CAUSE_HI=0x0
-  i = 37  |  MEMORY_STATUS:  QSPI_STATE=IDLE DEVICE_SELECT=0x0 BUS_CLAIM=0x1 RING=0x0
-  i = 37  |          PC_LO:  PC_LO=0xff
-  i = 37  |          PC_HI:  PC_HI=0xff
-  i = 37  |       FAULT_LO:  FAULT_LO=0xff
-  i = 37  |       FAULT_HI:  FAULT_HI=0xff
-  i = 37  |           PADS:  CS_FLASH=1 SD0=1 SD1=1 SCK=0 SD2=1 SD3=1 CS_RAM_A=1 CS_RAM_B=1
+  |    CORE_STATUS:  CORE_STATE=VECTOR_LO IN_SC=0x0 IN_IR=0x0 PEND_IR=0x0
+  |       CAUSE_LO:  CAUSE_LO=0xa
+  |       CAUSE_HI:  CAUSE_HI=0x0
+  |  MEMORY_STATUS:  QSPI_STATE=IDLE DEVICE_SELECT=0x0 BUS_CLAIM=0x1 RING=0x0
+  |          PC_LO:  PC_LO=0xff
+  |          PC_HI:  PC_HI=0xff
+  |       FAULT_LO:  FAULT_LO=0xff
+  |       FAULT_HI:  FAULT_HI=0xff
+  |            UIO:  CS_FLASH=1 SD0=1 SD1=1 SCK=0 SD2=1 SD3=1 CS_RAM_A=1 CS_RAM_B=1
 ```
 
