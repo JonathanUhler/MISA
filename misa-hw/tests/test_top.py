@@ -12,8 +12,8 @@ from generators import DEFAULT_EXTNS
 from memory import FixedLatency, MemMap, memmap_hole
 from pmod import ALL_LINES, Phase, PmodDevice, QpiDevice, Transaction
 from programs import (
-    PROGRAM_BASE, RESET_VECTOR, VECTOR_TABLE_LO, alu_inst, block_image, bringup_image, cause_kind,
-    cause_status, expect_finish, halt_inst, jmp_inst, load_inst, set_inst
+    INTTEST_PIN_STEP, PROGRAM_BASE, RESET_VECTOR, VECTOR_TABLE_LO, alu_inst, block_image,
+    bringup_image, cause_kind, cause_status, expect_finish, halt_inst, jmp_inst, load_inst, set_inst
 )
 from spec import SpecDriver
 from state import MisaState
@@ -30,8 +30,6 @@ BRINGUP: tuple = (
     ("inttest", "INTTEST_NO_INTERRUPT", STEP_LIMIT),
     ("memtest", None, MEMTEST_STEPS)
 )
-
-INTTEST_PIN_STEP: int = 20
 
 CLAIM_LIMIT: int = 256
 HOLD_CYCLES: int = 300

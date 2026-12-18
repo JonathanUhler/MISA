@@ -397,10 +397,11 @@ class Board:
 class _TopRunContext(_RunContext):
 
     def __init__(self, pmod: PmodBus, board: Board, steps: int, max_cycles: int, record: bool,
-                 pin: PinDriver, linger: int) -> None:
+                 pin: PinDriver, linger: int, host: object) -> None:
         super().__init__(None, steps, max_cycles, record, pin, linger)
         self.pmod: PmodBus = pmod
         self.board: Board = board
+        self.host: object = host
         self.error: AssertionError = None
 
 
@@ -457,9 +458,14 @@ class TopTarget(Target):
     name: str = "top"
 
 
-    def __init__(self, tcem_presets: tuple = TCEM_PRESETS, round_trip: int = 0) -> None:
+    def __init__(self, tcem_presets: tuple = TCEM_PRESETS, round_trip: int = 0,
+                 host_memory: type = None) -> None:
+        if (host_memory is not None) and (round_trip != 0 or tuple(tcem_presets) != TCEM_PRESETS):
+            raise ValueError("the board's memory model answers in the cycle it is stepped, with "
+                             "the design's own tCEM presets")
         self.tcem_presets: tuple = tuple(tcem_presets)
         self.round_trip: int = round_trip
+        self.host_memory: type = host_memory
         self.builds: int = 0
         self._cache: dict = {}
         self._context: _TopRunContext = None
@@ -574,6 +580,8 @@ class TopTarget(Target):
             sd_oe |= ((enable >> pin) & 1) << bit
 
         sd_in: int = pmod.step(cs_n, sck, sd_out, sd_oe)
+        if (self._context.host is not None):
+            sd_in = self._context.host.step(out, enable, sd_in)
         host: int = board.host_sd()
         ctx.set(top.uio_in, self._pin_levels(cs_n, sck, sd_in if (host is None) else host))
 
@@ -607,8 +615,9 @@ class TopTarget(Target):
             max_cycles = DEFAULT_MAX_CYCLES if (steps is None) \
                 else CYCLES_PER_BOUNDARY * (steps + 2)
 
+        host: object = None if (self.host_memory is None) else self.host_memory(board, image, pmod)
         self._context = _TopRunContext(pmod, board, steps, max_cycles, record, PinDriver(pin),
-                                       linger)
+                                       linger, host)
         if (not fresh):
             simulator.reset()
         simulator.run()

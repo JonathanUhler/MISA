@@ -16,10 +16,14 @@ FPGA_NAME        ?= $(shell $(EXPORT) top-module --tt-dir $(TT_DIR))
 FPGA_CLOCK_HZ    ?= 12000000
 FPGA_PORT        ?= /dev/ttyACM0
 FPGA_SET_DEFAULT ?=
+FPGA_IMAGE       ?=
+FPGA_RUN_ARGS    ?=
 TT_TOOLS_URL     ?= https://github.com/TinyTapeout/tt-support-tools.git
 TT_TOOLS_REF     ?= a329b99ef7e38e8c7953c06e2a02fb94bf67dbdd
 
-HOST_DIR := $(BUILD_DIR)/host
+HOST_DIR   := $(BUILD_DIR)/host
+HOST_IMAGE := /misa-image.bin
+comma      := ,
 
 TT_DOCS_DIR    := $(BUILD_DIR)/tt-docs
 TT_TOOLS_DIR   := $(BUILD_DIR)/tt-support-tools
@@ -34,9 +38,9 @@ TT_FPGA        := PATH="$(abspath $(TT_TOOLS_VENV)/bin):$$PATH" $(TT_TOOLS_VENV)
                   $(TT_TOOLS_DIR)/tt_fpga.py --project-dir $(FPGA_PROJECT)
 
 
-.PHONY: all build build-toolchain clean docs fpga fpga-connect fpga-upload help host host-upload  \
-	install test test-hw tools-check tt tt-check tt-docs tt-docs-render tt-lint tt-tools      \
-	tt-verilog venv
+.PHONY: all build build-toolchain clean docs fpga fpga-connect fpga-run fpga-upload help host     \
+	host-upload install test test-hw tools-check tt tt-check tt-docs tt-docs-render tt-lint     \
+	tt-tools tt-verilog venv
 
 
 all: build install venv
@@ -57,8 +61,10 @@ clean:
 	rm -rf $(BUILD_DIR) $(INSTALL_DIR) $(VENV_DIR)
 
 
-docs:
-	cd docs/arch && quarto render --to pdf && cp _book/*.pdf ..
+docs: $(VENV_DIR)/bin/activate
+	cd docs/arch &&                                                             \
+	QUARTO_PYTHON=$(abspath $(VENV_DIR)/bin/python3) quarto render --to pdf &&  \
+	cp _book/*.pdf ..
 
 
 install:
@@ -145,6 +151,13 @@ host-upload: host $(TT_TOOLS_STAMP)
 	$(MPREMOTE) cp -r $(HOST_DIR)/misa :
 
 
+fpga-run: host-upload
+	@test -n "$(FPGA_IMAGE)" || { echo "fpga-run needs FPGA_IMAGE=<64-KiB-image>"; exit 1; }
+	$(MPREMOTE) cp $(FPGA_IMAGE) :$(HOST_IMAGE)
+	$(MPREMOTE) exec "from misa.run import run; run('$(FPGA_NAME)', '$(HOST_IMAGE)'$(if \
+	    $(FPGA_RUN_ARGS),$(comma) $(FPGA_RUN_ARGS)))"
+
+
 tools-check:
 	@status=0;										  \
 	check() {										  \
@@ -202,6 +215,7 @@ help:
 	@echo "  tt-tools -- downloads and sets up the Tiny Tapeout tools"
 	@echo "  fpga -- hardens the Verilog in TT_DIR to create an fpga bitsream file"
 	@echo "  fpga-connect -- connect to the micropython repl running on the fpga"
+	@echo "  fpga-run -- runs FPGA_IMAGE on the fpga from the host's memory model (no Pmod)"
 	@echo "  fpga-upload -- uploads the bitsream created by 'fpga' to the fpga at FPGA_PORT"
 	@echo "  host -- exports constants from misa-hw and copies host code to BUILD_DIR"
 	@echo "  host-upload -- uploads the artifacts created by 'host' to the fpga at FPGA_PORT"
@@ -220,5 +234,7 @@ help:
 	@echo "  FPGA_CLOCK_HZ -- target fpga clock speed in Hz, and the host code's default clock"
 	@echo "  FPGA_PORT -- serial port that the fpga is connected to"
 	@echo "  FPGA_SET_DEFAULT -- pass '--set-default' to tt_fpga.py during configuration"
+	@echo "  FPGA_IMAGE -- the 64 KiB memory image that 'fpga-run' runs"
+	@echo "  FPGA_RUN_ARGS -- extra keyword arguments for 'misa.run.run()', e.g. 'limit = 5000'"
 	@echo "  TT_TOOLS_URL -- github url to tt-support-tools"
 	@echo "  TT_TOOLS_REL -- git commit hash to checkout for tt-support-tools"
