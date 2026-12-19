@@ -178,6 +178,20 @@ parseWideReg = do
     RWX      -> return (RW, RX)
     RYZ      -> return (RY, RZ)
     RSCRATCH -> return (RSCRATCH0, RSCRATCH1)
+    R00      -> return (R0, R0)
+    R0A      -> return (R0, RA)
+    R0B      -> return (R0, RB)
+    R0C      -> return (R0, RC)
+    R0D      -> return (R0, RD)
+    R0E      -> return (R0, RE)
+    R0F      -> return (R0, RF)
+    R0U      -> return (R0, RU)
+    R0V      -> return (R0, RV)
+    R0W      -> return (R0, RW)
+    R0X      -> return (R0, RX)
+    R0Y      -> return (R0, RY)
+    R0Z      -> return (R0, RZ)
+    R0T      -> return (R0, RT)
 
 
 parseRegPair :: Parser (GpReg, GpReg)
@@ -273,6 +287,8 @@ coreInsts extns =
     RetInst    <$   parseThisIdent "ret",
     (\(rd1, rd2) (rs1, rs2) -> Rrc2Inst rd1 rd2 rs1 rs2)
                <$> (parseThisIdent "rrc2" *> parseRegPair) <*> parseRegPair,
+    SallocInst <$> (parseThisIdent "salloc" *> parseGpReg),
+    SfreeInst  <$> (parseThisIdent "sfree" *> parseGpReg),
     (\(r1, r2) i -> Set2Inst r1 r2 i) <$> (parseThisIdent "set2" *> parseRegPair) <*> parseFullImm,
     (\(rd1, rd2) (rs1, rs2) (rs3, rs4) -> Sub2Inst rd1 rd2 rs1 rs2 rs3 rs4)
                <$> (parseThisIdent "sub2" *> parseRegPair) <*> parseRegPair <*> parseRegPair,

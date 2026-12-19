@@ -18,7 +18,7 @@ fibonacci:
         SET RA 1
         CMP RA RT
         JMPI BELOW _fibonacci_recurse
-        MOV2 RAB R0 RT
+        MOV2 RAB R0T
         RET
 
 _fibonacci_recurse:

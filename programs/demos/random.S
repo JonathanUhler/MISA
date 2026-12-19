@@ -97,7 +97,7 @@ random_array:
 _random_array_loop:
         CALL random_rand8
         ST RT RU +0
-        ADD2 RUV RUV R0 RX
+        ADD2 RUV RUV R0X
 
         SUB RW RW RX
         CMP R0 RW

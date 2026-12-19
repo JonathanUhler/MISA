@@ -308,6 +308,34 @@ RRC RD1 RS1
 RRC RD2 RS2
 ```
 
+### `SALLOC`
+**Architecture:** Core
+
+Usage: `SALLOC RS`
+
+Description: Allocate an uninitialized buffer of `RS` bytes on the top of the stack.
+
+Meaning:
+```
+RSR SADDR RSCRATCH
+SUB2 RSCRATCH RSCRATCH R0 RS
+WSR SADDR RSCRATCH
+```
+
+### `SFREE`
+**Architecture:** Core
+
+Usage: `SALLOC RS`
+
+Description: Deallocate a buffer of `RS` bytes from the top of the stack.
+
+Meaning:
+```
+RSR SADDR RSCRATCH
+ADD2 RSCRATCH RSCRATCH R0 RS
+WSR SADDR RSCRATCH
+```
+
 ### `SET2`
 **Architecture:** Core
 

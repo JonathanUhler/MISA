@@ -9,7 +9,7 @@ Syscall_Handler:
 
 
 Fault_Handler:
-        RSR CAUSE R0 RT
+        RSR CAUSE R0T
         HALT RT
 
 

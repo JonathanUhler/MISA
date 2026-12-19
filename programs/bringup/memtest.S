@@ -34,7 +34,7 @@ Memtest_Loop_0x55_Bad:
 Memtest_Loop_0x55_Good:
 
         // Loop management
-        ADD2 RAB RAB R0 RE
+        ADD2 RAB RAB R0E
         SUB R0 RB RD
         SBB R0 RA RC
         JMPI BELOW Memtest_Loop
