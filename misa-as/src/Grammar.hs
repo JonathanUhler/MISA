@@ -77,6 +77,8 @@ data Inst
   | PushsInst CsrReg
   | RetInst
   | Rrc2Inst  GpReg   GpReg GpReg GpReg
+  | SallocInst GpReg
+  | SfreeInst GpReg
   | Set2Inst  GpReg   GpReg Imm
   | Sub2Inst  GpReg   GpReg GpReg GpReg GpReg GpReg
   | Xor2Inst  GpReg   GpReg GpReg GpReg GpReg GpReg
@@ -93,7 +95,7 @@ data Op
   = HALT | ADD | ADC | SUB | SBB | AND | OR | XOR | RRC | SET | LD | ST | RSR | WSR | JAL | JMP
   -- Pseudo instructions
   | ADD2 | AND2 | CALL | CLR | CMP | DEC | GOTO | INC | JALI | JMPI | MOV | MOV2 | NOP | OR2 | POP
-  | POP2 | POPS | PUSH | PUSH2 | PUSHS | RET | RRC2 | SET2 | SUB2 | XOR2
+  | POP2 | POPS | PUSH | PUSH2 | PUSHS | RET | RRC2 | SALLOC | SFREE | SET2 | SUB2 | XOR2
   -- System call extension
   | SYSCALL | RETS
   -- Interrupt extension

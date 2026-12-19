@@ -91,6 +91,16 @@ resolvePseudoInst inst = case inst of
     -> [JmpCsrInst ALWAYS RADDR]
   Rrc2Inst rd1 rd2 rs1 rs2
     -> [RrcInst rd1 rs1, RrcInst rd2 rs2]
+  SallocInst rs
+    -> [RsrInst SADDR RSCRATCH0 RSCRATCH1,
+        SubInst RSCRATCH1 RSCRATCH1 rs,
+        SbbInst RSCRATCH0 RSCRATCH0 R0,
+        WsrInst SADDR RSCRATCH0 RSCRATCH1]
+  SfreeInst rs
+    -> [RsrInst SADDR RSCRATCH0 RSCRATCH1,
+        AddInst RSCRATCH1 RSCRATCH1 rs,
+        AdcInst RSCRATCH0 RSCRATCH0 R0,
+        WsrInst SADDR RSCRATCH0 RSCRATCH1]
   Set2Inst rs1 rs2 imm
     -> [SetInst rs1 (highImm imm), SetInst rs2 (lowImm imm)]
   Sub2Inst rd1 rd2 rs1 rs2 rs3 rs4

@@ -273,6 +273,8 @@ coreInsts extns =
     RetInst    <$   parseThisIdent "ret",
     (\(rd1, rd2) (rs1, rs2) -> Rrc2Inst rd1 rd2 rs1 rs2)
                <$> (parseThisIdent "rrc2" *> parseRegPair) <*> parseRegPair,
+    SallocInst <$> (parseThisIdent "salloc" *> parseGpReg),
+    SfreeInst  <$> (parseThisIdent "sfree" *> parseGpReg),
     (\(r1, r2) i -> Set2Inst r1 r2 i) <$> (parseThisIdent "set2" *> parseRegPair) <*> parseFullImm,
     (\(rd1, rd2) (rs1, rs2) (rs3, rs4) -> Sub2Inst rd1 rd2 rs1 rs2 rs3 rs4)
                <$> (parseThisIdent "sub2" *> parseRegPair) <*> parseRegPair <*> parseRegPair,
