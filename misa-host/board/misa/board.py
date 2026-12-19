@@ -44,6 +44,7 @@ class Board:
     READ_STATES: tuple = (QspiState.WAIT, QspiState.READ_DATA, QspiState.LOOKAHEAD)
     RESET_CYCLES: int = 4
     SETTINGS_HOLD_CYCLES: int = 1
+    UIO_GPIO_BASE: int = 25  # The demoboard wires uio[i] to RP2350 GPIO 25 + i.
 
 
     def __init__(self, tt: object, pmod: bool = False) -> None:
@@ -57,6 +58,7 @@ class Board:
         self.uio: int = None
         self.sd_drive: int = None
         self.lease: int = None
+        self.uio_lent: int = 0
 
 
     @classmethod
@@ -163,6 +165,8 @@ class Board:
         if (nibble is None):
             self.release_uio()
             return
+        if (self.uio_lent):
+            raise BoardError("the uio pins are lent out, call release_uio() first")
         enable: bool = self.sd_drive is None
         if (enable):
             self.lease = self._take_lease()
@@ -190,9 +194,25 @@ class Board:
 
 
     def release_uio(self) -> None:
+        for pin in UioPin.values():
+            if ((self.uio_lent >> pin) & 1):
+                # Back from the borrower's function (the PIO) to SIO, as connect() left it.
+                Pin(self.UIO_GPIO_BASE + pin, Pin.IN, Pin.PULL_UP)
+        self.uio_lent = 0
         self._write_uio_oe(0)
         self.sd_drive = None
         self.lease = None
+
+
+    def lend_uio(self, mask: int) -> None:
+        if (not self.pmod):
+            raise BoardError("no Pmod is plugged in, so nothing could use the lent uio pins")
+        if (self.lease is not None):
+            raise BoardError("the host already drives the uio pins, call release_uio() first")
+        if (self._take_lease() != Lease.BUS_RELEASED):
+            raise BoardError("the design is in a read frame, so it still holds the bus")
+        self.lease = Lease.BUS_RELEASED
+        self.uio_lent = mask
 
 
     def _write_uio_oe(self, mask: int) -> None:

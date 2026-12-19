@@ -12,7 +12,7 @@ from .grammar import CntxtField, FaultKind
 from .misa_core import CORE_STATE_CODES
 from .qspi_controller import (
     ADDR_PERIODS, BYTE_PERIODS, CMD_PERIODS, PAGE_BITS, QSPI_STATE_CODES, TCEM_MIN_CLOCKS_HZ,
-    TCEM_PRESETS, WAIT_PERIODS, ChipSelect, QspiCmd, ReadDelay
+    TCEM_NS, TCEM_PRESETS, WAIT_PERIODS, ChipSelect, QspiCmd, ReadDelay
 )
 from .tt_um_misa import (
     DEVICE_SELECT_DECODE, SETTING_READ_DELAY, SETTING_TCEM_PRESET, SYNC_STAGES, UI_BUS_GRANTED,
@@ -302,7 +302,7 @@ def view_layouts() -> dict:
 
 def board_constants(clock_hz: int) -> str:
     clocking: dict = {"CLOCK_HZ": clock_hz, "SYNC_STAGES": SYNC_STAGES}
-    memory: dict = {"PAGE_BITS": PAGE_BITS}
+    memory: dict = {"PAGE_BITS": PAGE_BITS, "TCEM_NS": TCEM_NS}
     uio_pins: dict = uio_pin_members()
     pin_names: dict = {pin: name for name, pin in uio_pins.items()}
     delay_periods: dict = {

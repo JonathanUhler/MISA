@@ -7,9 +7,16 @@ from amaranth.lib.wiring import Component, In, Out
 from .grammar import AccessKind, in_vector_table
 
 
+# The controller issues only WRITE and FAST_READ
 class QspiCmd(IntEnum, shape = 8):
-    WRITE     = 0x02
-    FAST_READ = 0x0B
+    WRITE          = 0x02
+    FAST_READ      = 0x0B
+    ENTER_QUAD     = 0x35
+    QUAD_WRITE     = 0x38
+    RESET_ENABLE   = 0x66
+    RESET          = 0x99
+    READ_ID        = 0x9F
+    FAST_READ_QUAD = 0xEB
 
 
 class ChipSelect(IntEnum, shape = 2):
