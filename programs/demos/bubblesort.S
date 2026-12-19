@@ -32,7 +32,7 @@ _bubblesort_outer_loop:
         SUB RF RC RD
 _bubblesort_inner_loop:
         // Load arr[RF] and arr[RF + 1]
-        ADD2 RUV RAB R0 RF
+        ADD2 RUV RAB R0F
         LD RW RU +0
         LD RX RU +1
 
