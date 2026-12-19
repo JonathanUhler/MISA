@@ -109,7 +109,9 @@ data GpReg
   deriving (Show, Enum, Bounded, Eq)
 
 
-data WideReg = RAB | RCD | REF | RUV | RWX | RYZ | RSCRATCH
+data WideReg
+  = RAB | RCD | REF | RUV | RWX | RYZ | RSCRATCH
+  | R00 | R0A | R0B | R0C | R0D | R0E | R0F | R0U | R0V | R0W | R0X | R0Y | R0Z | R0T
   deriving (Show, Enum, Bounded)
 
 
