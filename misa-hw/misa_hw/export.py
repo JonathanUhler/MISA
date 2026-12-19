@@ -243,6 +243,12 @@ def sck_periods_lines() -> list:
     ])
 
 
+def min_clock_hz_lines() -> list:
+    return lookup_method_lines("min_clock_hz", "preset", [
+        f"TcemPreset.{name}: {hz}" for name, hz in zip(tcem_clock_names(), TCEM_MIN_CLOCKS_HZ)
+    ])
+
+
 def named_lines(members: dict) -> list:
     return [
         "",
@@ -329,7 +335,10 @@ def board_constants(clock_hz: int) -> str:
         ("CntxtField", enum_members(CntxtField), "0x{:04X}")
     )
 
-    methods: dict = {"ChipSelect": device_select_lines(), "TcemPreset": sck_periods_lines()}
+    methods: dict = {
+        "ChipSelect": device_select_lines(),
+        "TcemPreset": sck_periods_lines() + min_clock_hz_lines()
+    }
 
     lines: list = [f"# {GENERATED_NOTICE}", *CONST_SHIM, "", ""]
     lines += [*const_lines(clocking), "", *const_lines(memory)]

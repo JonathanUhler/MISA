@@ -1,5 +1,6 @@
 from misa.board import Board
-from misa.constants import ViewField, decode_field
+from misa.constants import CLOCK_HZ, CoreState, SettingsPin, TcemPreset, ViewField, decode_field
+from misa.pmod import PsramPmod
 from misa.psram import PsramModel
 
 try:
@@ -15,6 +16,22 @@ except ImportError:
 
 
 CYCLE_LIMIT: int = 1_000_000
+TIME_LIMIT_MS: int = 10_000
+
+
+def report(board: Board, summary: str) -> None:
+    state: str = decode_field(ViewField.CORE_STATE, board.get_core_state())
+    print(f"{state} after {summary}")
+    print(f"PC={hex(board.get_pc())} CAUSE={hex(board.get_cause())} "
+          f"FAULT={hex(board.get_fault())}")
+
+
+def fastest_tcem_preset(hz: int) -> int:
+    fastest: int = TcemPreset.CLK_FREQ_4_5
+    for preset in range(1 << SettingsPin.TCEM_PRESET_WIDTH):
+        if (TcemPreset.min_clock_hz(preset) <= hz):
+            fastest = preset
+    return fastest
 
 
 def run_image(board: Board, path: str, limit: int = CYCLE_LIMIT, interrupts: tuple = (),
@@ -31,17 +48,49 @@ def run_image(board: Board, path: str, limit: int = CYCLE_LIMIT, interrupts: tup
     elapsed: int = ticks_diff(ticks_ms(), start)
 
     rate: int = (cycles * 1000 // elapsed) if (elapsed > 0) else 0
-    state: str = decode_field(ViewField.CORE_STATE, board.get_core_state())
-    print(f"{state} after {cycles} cycles in {elapsed} ms ({rate} cycles/s), "
-          f"{memory.frames} memory frames")
-    print(f"PC={hex(board.get_pc())} CAUSE={hex(board.get_cause())} "
-          f"FAULT={hex(board.get_fault())}")
+    report(
+        board, f"{cycles} cycles in {elapsed} ms ({rate} cycles/s), {memory.frames} memory frames"
+    )
     return cycles
 
 
-def run(name: str, path: str, tt: object = None, **options: object) -> None:
-    board: Board = Board.connect(name, tt, pmod = False)
+def run_pmod(board: Board, path: str, limit_ms: int = TIME_LIMIT_MS, device_select: int = 0,
+             read_delay: int = 0, tcem_preset: int = None, hz: int = CLOCK_HZ,
+             sck_hz: int = PsramPmod.DEFAULT_SCK_HZ, verify: bool = True) -> int:
+    preset: int = fastest_tcem_preset(hz) if (tcem_preset is None) else tcem_preset
+    board.check_clock(hz, preset)
+    board.retire()
+    start: int = ticks_ms()
+    with PsramPmod(board, device_select, sck_hz) as psram:
+        psram.init()
+        psram.load(path, verify)
+    loaded: int = ticks_diff(ticks_ms(), start)
+
+    board.boot(
+        device_select = device_select,
+        read_delay = read_delay,
+        tcem_preset = preset,
+        hz = hz
+    )
+    start = ticks_ms()
+    while (board.get_core_state() != CoreState.HALTED and ticks_diff(ticks_ms(), start) < limit_ms):
+        pass
+    elapsed: int = ticks_diff(ticks_ms(), start)
+    board.freeze()
+
+    report(
+        board, (f"{elapsed} ms at {hz} Hz ({elapsed * (hz // 1000)} cycles) with "
+                f"tcem_preset={preset}, after a {loaded} ms load")
+    )
+    return elapsed
+
+
+def run(name: str, path: str, tt: object = None, pmod: bool = False, **options: object) -> None:
+    board: Board = Board.connect(name, tt, pmod = pmod)
     try:
-        run_image(board, path, **options)
+        if (pmod):
+            run_pmod(board, path, **options)
+        else:
+            run_image(board, path, **options)
     finally:
         board.retire()
