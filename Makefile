@@ -22,9 +22,10 @@ FPGA_RUN_ARGS    ?=
 TT_TOOLS_URL     ?= https://github.com/TinyTapeout/tt-support-tools.git
 TT_TOOLS_REF     ?= a329b99ef7e38e8c7953c06e2a02fb94bf67dbdd
 
-HOST_DIR   := $(BUILD_DIR)/host
-HOST_IMAGE := /misa-image.bin
-comma      := ,
+HOST_DIR     := $(BUILD_DIR)/host
+HOST_IMAGE   := /misa-image.bin
+comma        := ,
+PMOD_ENABLED := $(if $(filter-out 0 false no off,$(strip $(FPGA_PMOD))),1,)
 
 TT_DOCS_DIR    := $(BUILD_DIR)/tt-docs
 TT_TOOLS_DIR   := $(BUILD_DIR)/tt-support-tools
@@ -154,9 +155,9 @@ host-upload: host $(TT_TOOLS_STAMP)
 
 fpga-run: host-upload
 	@test -n "$(FPGA_IMAGE)" || { echo "fpga-run needs FPGA_IMAGE=<64-KiB-image>"; exit 1; }
+	@test -n "$(FPGA_PMOD)" || { echo "fpga-run needs FPGA_PMOD=<0|1>"; exit 1; }
 	$(MPREMOTE) cp $(FPGA_IMAGE) :$(HOST_IMAGE)
-	$(MPREMOTE) exec "from misa.constants import *; from misa.run import run; run('$(FPGA_NAME)', '$(HOST_IMAGE)'$(if \
-	    $(FPGA_PMOD),$(comma) pmod = True)$(if $(FPGA_RUN_ARGS),$(comma) $(FPGA_RUN_ARGS)))"
+	$(MPREMOTE) exec "from misa.constants import *; from misa.run import run; run('$(FPGA_NAME)', '$(HOST_IMAGE)'$(if $(PMOD_ENABLED),$(comma) pmod = True)$(if $(FPGA_RUN_ARGS),$(comma) $(FPGA_RUN_ARGS)))"
 
 
 tools-check:
@@ -236,7 +237,7 @@ help:
 	@echo "  FPGA_PORT -- serial port that the fpga is connected to"
 	@echo "  FPGA_SET_DEFAULT -- pass '--set-default' to tt_fpga.py during configuration"
 	@echo "  FPGA_IMAGE -- the 64 KiB memory image that 'fpga-run' runs"
-	@echo "  FPGA_PMOD -- if set, 'fpga-run' loads FPGA_IMAGE into a PSRAM on the QSPI Pmod"
+	@echo "  FPGA_PMOD -- if not 0, 'fpga-run' loads FPGA_IMAGE into a PSRAM on the QSPI Pmod"
 	@echo "  FPGA_RUN_ARGS -- extra keyword arguments for 'misa.run.run()', e.g. 'limit = 5000'"
 	@echo "  TT_TOOLS_URL -- github url to tt-support-tools"
 	@echo "  TT_TOOLS_REL -- git commit hash to checkout for tt-support-tools"

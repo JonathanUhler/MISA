@@ -14,8 +14,8 @@ The project includes the following software applications:
 - `misa-nm`: A program to list symbol names imported and exported by object files
 - `misa-objdump`: A program to disassemble object files and flat binaries into assembly
 - `misa-pr`: A preprocessor to add additional functionality to the assembly pipeline
-- `misa-spec`: A behavioral model of the MISA instruction set in Lean4, intended to be used as
-  a reference 'correct'/'golden' implementation of the architecture.
+- `misa-spec`: A behavioral model of the MISA instruction set in Lean4, intended to be used as a
+  reference 'correct'/'golden' implementation of the architecture.
   
 A hardware design is also available in `misa-hw`, which implements a basic MISA processor with the
 core architecutre and all architectural extensions.
@@ -127,8 +127,8 @@ message:
 ```
 
 The program can be built with `misa-as crc8.S -o crc8.bin -l="-g crc8.g"`, which produces a flat
-binary file and an object file with debug symbols. Start the MISA debugger with `misa-db` and
-then execute the following commands to load, inspect, and run the program:
+binary file and an object file with debug symbols. Start the MISA debugger with `misa-db` and then
+execute the following commands to load, inspect, and run the program:
 
 ```
 load crc8.bin
@@ -144,10 +144,11 @@ the CRC8 value of the `message` string.
 
 ### Hardware Demo
 
-With a [Tiny Tapeout FPGA development kit](https://store.tinytapeout.com/products/FPGA-Development-Kit-p813805747)
-and no extra hardware, you can see the MISA architecture run actual hardware cycles. Set up the
-FPGA by plugging it in, and then running `make host fpga host-upload fpga-upload`. Those targets
-will build the iCE40 bitstream, the host MicroPython code, and then upload both to the FPGA.
+With a [Tiny Tapeout FPGA development
+kit](https://store.tinytapeout.com/products/FPGA-Development-Kit-p813805747) and no extra hardware,
+you can see the MISA architecture run actual hardware cycles. Set up the FPGA by plugging it in, and
+then running `make host fpga host-upload fpga-upload`. Those targets will build the iCE40 bitstream,
+the host MicroPython code, and then upload both to the FPGA.
 
 Running `make fpga-connect` will connect to the MicroPython REPL console. From there, the following
 runs the most basic demo:
@@ -158,8 +159,9 @@ from misa.demos.dump_views import run; run("tt_um_jonathanuhler_misa")
 
 The `dump_views` demo steps the FPGA for 38 cycles which, with no memory connected, allows the core
 to read the reset vector address (which will be `0xFFFF` because the bidirectional bus is pulled up)
-and attempt to fetch the first instruction. The spurious fetch at `0xFFFF` will cause a "PC overflow"
-fault, which can be observed in the `CAUSE` and `FAULT` registers on the last cycle of the demo:
+and attempt to fetch the first instruction. The spurious fetch at `0xFFFF` will cause a "PC
+overflow" fault, which can be observed in the `CAUSE` and `FAULT` registers on the last cycle of the
+demo:
 
 ```
   |    CORE_STATUS:  CORE_STATE=VECTOR_LO IN_SC=0x0 IN_IR=0x0 PEND_IR=0x0
@@ -173,3 +175,15 @@ fault, which can be observed in the `CAUSE` and `FAULT` registers on the last cy
   |            UIO:  CS_FLASH=1 SD0=1 SD1=1 SCK=0 SD2=1 SD3=1 CS_RAM_A=1 CS_RAM_B=1
 ```
 
+Actual programs can also be run using either a software memory model on the host RP2350 or a [QSPI
+Pmod](https://store.tinytapeout.com/products/QSPI-Pmod-p716541602). Run `make fpga-run
+FPGA_IMAGE=/path/to/memory.bin [FPGA_PMOD=1]`, where a 64 KiB memory file produced by the MISA
+linker is available at `/path/to/memory.bin`. Set `FPGA_PMOD` when the Pmod is plugged in, and take
+care to not plug in anything otherwise. Running programs will the Pmod will produce a small set of
+diagnostics:
+
+```
+$ make fpga-run FPGA_IMAGE=programs/bringup/bin/firsttest.bin FPGA_PMOD=1
+HALTED after 4 ms at 12000000 Hz with tcem_preset=1
+PC=0xc002 CAUSE=0x1 FAULT=0x0
+```

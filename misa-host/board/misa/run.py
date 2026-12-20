@@ -58,13 +58,15 @@ def run_pmod(board: Board, path: str, limit_ms: int = TIME_LIMIT_MS, device_sele
              read_delay: int = 0, tcem_preset: int = None, hz: int = CLOCK_HZ,
              sck_hz: int = PsramPmod.DEFAULT_SCK_HZ, verify: bool = True) -> int:
     preset: int = fastest_tcem_preset(hz) if (tcem_preset is None) else tcem_preset
-    board.check_clock(hz, preset)
+    board._check_clock(hz, preset)
     board.retire()
+    print(f"loading image to the Pmod PSRAM (this can take up to 20 seconds)...")
     start: int = ticks_ms()
     with PsramPmod(board, device_select, sck_hz) as psram:
         psram.init()
         psram.load(path, verify)
     loaded: int = ticks_diff(ticks_ms(), start)
+    print(f"image loaded after {loaded} ms")
 
     board.boot(
         device_select = device_select,
@@ -79,8 +81,7 @@ def run_pmod(board: Board, path: str, limit_ms: int = TIME_LIMIT_MS, device_sele
     board.freeze()
 
     report(
-        board, (f"{elapsed} ms at {hz} Hz ({elapsed * (hz // 1000)} cycles) with "
-                f"tcem_preset={preset}, after a {loaded} ms load")
+        board, f"{elapsed} ms at {hz} Hz with tcem_preset={preset}"
     )
     return elapsed
 

@@ -50,8 +50,8 @@ REPL:
 from misa.board import Board
 from misa.pmod import PsramPmod
 
-board = Board.connect("<design>")  # A Pmod is assumed to be plugged in
-board.retire()                     # Holds the design in reset, off the bus
+board = Board.connect("<design>", pmod = True)
+board.retire()
 with PsramPmod(board, device_select = 0) as psram:
     psram.init()
     psram.load("/misa-image.bin")
@@ -106,7 +106,7 @@ While a lease is held, the following are guaranteed:
   or `LOOKAHEAD`. The design is reading from the host, and it cannot drive the data lines until it
   has raised its chip select to end the frame.
 
-##### `@classmethod def connect(cls, name: str, tt: object = None, pmod: bool = True) -> object`
+##### `@classmethod def connect(cls, name: str, tt: object = None, *, pmod: bool = False) -> object`
 
 The intended constructor for `Board` objects, which performs pin checks, selects the design, and
 stops the clock.
@@ -117,8 +117,7 @@ stops the clock.
 - `tt`: The Tiny Tapeout `Demoboard` to interface with. By default, will instantiate a demoboard
   itself.
 - `pmod`: Whether a memory Pmod is plugged in. The board cannot detect it, so it **must** be
-  declared properly here. By default `pmod = True`, which prevents software memory models from
-  driving the uio bus. **Never set `pmod = False` when external hardware is driving the uio bus.**
+  declared properly here. **By default `pmod = False`, which allows the host to drive the bus**.
   
 **Returns** the initialized `Board` object that can be used to perform other operations.
 

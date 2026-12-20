@@ -64,7 +64,7 @@ class Board:
 
 
     @classmethod
-    def connect(cls, name: str, tt: object = None, pmod: bool = True) -> object:
+    def connect(cls, name: str, tt: object = None, *, pmod: bool = False) -> object:
         from ttboard.mode import RPMode
 
         tt = _demoboard() if (tt is None) else tt
