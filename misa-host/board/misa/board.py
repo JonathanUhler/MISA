@@ -97,7 +97,7 @@ class Board:
     def boot(self, *,
              device_select: int = ChipSelect.RAM_A,
              read_delay: int = ReadDelay.ONE,
-             tcem_preset: int = TcemPreset.CLK_FREQ_4_5,
+             tcem_preset: int = TcemPreset.CLK_FREQ_5,
              pause: int = 0,
              hz: int = CLOCK_HZ) -> None:
         self._check_clock(hz, tcem_preset)

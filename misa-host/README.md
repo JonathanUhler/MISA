@@ -125,7 +125,7 @@ stops the clock.
 back what the host drives on it (which means something else is driving the input bus), or if the
 RP2350 cannot stop driving a uio pin.
 
-##### `def boot(self, *, device_select: int = ChipSelect.RAM_A, read_delay: int = ReadDelay.ONE, tcem_preset: int = TcemPreset.CLK_FREQ_4_5, pause: int = 0, hz: int = CLOCK_HZ) -> None`
+##### `def boot(self, *, device_select: int = ChipSelect.RAM_A, read_delay: int = ReadDelay.ONE, tcem_preset: int = TcemPreset.CLK_FREQ_5, pause: int = 0, hz: int = CLOCK_HZ) -> None`
 
 Performs the design boot sequence described in the ISA and hardware manual. After this method
 returns, the design will be running with reset released, the bidirectional bus released (not being
@@ -152,7 +152,7 @@ so it returns with the design running.
   `ReadDelay.ONE`.
 - `tcem_preset`: The tCEM period preset setting to reset the design under. See the "Clock and
   Timing" section of the hardware manual for more information about this setting. By default,
-  `TcemPreset.CLK_FREQ_4_5` / `TcemPreset.SCK_PERIODS_18`.
+  `TcemPreset.CLK_FREQ_5` / `TcemPreset.SCK_PERIODS_20`.
 - `pause`: The value for `ui_in[7]`, which causes the design to pause at the first instruction
   boundary if set. This value is held after the boot completes, so the design can be set up but
   paused before executing its first instruction. Pausing does not stop the design from loading the
@@ -474,7 +474,7 @@ the generated module and, for the pins and views, in the hardware manual.
 | `UioPin` | The positions of uio pin of each Pmod signal. |
 | `ChipSelect` | The memory devices on the Pmod. `ChipSelect.from_device_select(device_select)` returns the device that a `device_select` value (`ui_in[3:2]`) addresses. |
 | `ReadDelay` | The encodings of the `read_delay` setting. |
-| `TcemPreset` | The `tcem_preset` values, with aliases for both the slowest clock it is safe at (e.g. `CLK_FREQ_4_5`) and its SCK period limit (e.g. `SCK_PERIODS_18`). `TcemPreset.sck_periods(preset)` returns the limit and `TcemPreset.min_clock_hz(preset)` the slowest safe clock in Hz, for either variant. |
+| `TcemPreset` | The `tcem_preset` values, with aliases for both the slowest clock it is safe at (e.g. `CLK_FREQ_5`) and its SCK period limit (e.g. `SCK_PERIODS_20`). `TcemPreset.sck_periods(preset)` returns the limit and `TcemPreset.min_clock_hz(preset)` the slowest safe clock in Hz, for either variant. |
 | `QspiDelayPeriods` | The SCK periods in each phase of a frame: `CMD`, `ADDR`, `WAIT` (read frames only), and `BYTE` (per data byte). |
 | `QspiCmd` | The QSPI command codes: the two that the memory controller issues (`WRITE` and `FAST_READ`), those that the host uses to set up a PSRAM, and the other quad mode commands that an APS6404L accepts. |
 | `DiagView` | The diagnostic views, numbered as `ui_in[6:4]` selects them. |
@@ -672,7 +672,8 @@ A connection to one PSRAM on the Pmod, made through PIO.
 - `DEFAULT_SCK_HZ`: The default target SCK frequency, 10 MHz.
 - `MAX_SCK_HZ`: The fastest allowed target, 16 MHz, which is the fastest PIO QSPI clock that Tiny
   Tapeout's own Pmod flash scripts use on these pins.
-- `FRAME_BYTES`: The most data bytes that one frame carries.
+- `FRAME_BYTES`: The most data bytes that one frame carries. It is even, so every frame of a read
+  starts at an even address.
 
 ##### `def __init__(self, board: Board, device_select: int, sck_hz: int = DEFAULT_SCK_HZ, engine: object = None) -> None`
 
@@ -743,7 +744,10 @@ memory controller does.
 ##### `def read(self, address: int, count: int) -> bytearray`
 
 Reads `count` bytes from the PSRAM in quad mode with `QspiCmd.FAST_READ` and its
-`QspiDelayPeriods.WAIT` wait periods, as the memory controller does.
+`QspiDelayPeriods.WAIT` wait periods, as the memory controller does. Like the controller, it starts
+a read from an odd address at the byte below it and drops that byte. The APS6404L returns the wrong
+data after the first byte of a Fast Read that starts at an odd address (see the hardware manual's
+`QspiController` section).
 
 **Returns** the bytes read.
 

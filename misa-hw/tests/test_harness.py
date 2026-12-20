@@ -607,7 +607,7 @@ def test_an_aborted_pmod_write_writes_nothing_when_aborts_are_allowed() -> None:
 
 @mark.parametrize("round_trip", [1, 3])
 def test_the_pmod_model_returns_each_level_after_the_round_trip(round_trip: int) -> None:
-    out: list = qpi_nibbles((QpiCommand.FAST_READ, 1), (0x0123, 3))
+    out: list = qpi_nibbles((QpiCommand.FAST_READ, 1), (0x0122, 3))
     levels: dict = {}
     for trip in (0, round_trip):
         bus: PmodBus = pmod_with(round_trip = trip)
@@ -628,8 +628,13 @@ def test_the_pmod_model_refuses_a_negative_round_trip() -> None:
 
 def read_past_page(bus: PmodBus) -> None:
     clock_frame(bus, PmodDevice.RAM_A,
-                qpi_nibbles((QpiCommand.FAST_READ, 1), (PSRAM_PAGE_SIZE - 1, 3)), wait = 4,
-                read = 4)
+                qpi_nibbles((QpiCommand.FAST_READ, 1), (PSRAM_PAGE_SIZE - 2, 3)), wait = 4,
+                read = 6)
+
+
+def odd_fast_read(bus: PmodBus) -> None:
+    clock_frame(bus, PmodDevice.RAM_A, qpi_nibbles((QpiCommand.FAST_READ, 1), (0x0101, 3)),
+                wait = 4, read = 2)
 
 
 def drive_during_read(bus: PmodBus) -> None:
@@ -689,6 +694,7 @@ def back_to_back(bus: PmodBus) -> None:
 
 @mark.parametrize("violation, options, problem", [
     (read_past_page, {}, "past the end of its 1024-byte page"),
+    (odd_fast_read, {}, "at the odd address 0x0101"),
     (drive_during_read, {}, "drives SD lines"),
     (drive_through_wait, {}, "release them before that edge"),
     (unknown_command, {}, "does not implement"),

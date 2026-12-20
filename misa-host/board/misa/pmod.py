@@ -258,11 +258,17 @@ class PsramPmod:
             self._frame(Lanes.QUAD, words, WORD_SHIFT, n_out, 0)
 
 
+    # The APS6404L PSRAM has an undocumented behavior for QPI Fast Read from an odd address, where
+    # it returns wrong data after its first byte. So, as in the memory controller, a read from an
+    # odd address starts at the byte below it and drops that byte. FRAME_BYTES is even, so every
+    # frame starts even.
     def read(self, address: int, count: int) -> bytearray:
-        data: bytearray = bytearray(count)
-        for offset, size in frame_spans(address, count, self.FRAME_BYTES):
+        skip: int = address % 2
+        start: int = address - skip
+        data: bytearray = bytearray(skip + count)
+        for offset, size in frame_spans(start, skip + count, self.FRAME_BYTES):
             head: bytes = \
-                bytes((QspiCmd.FAST_READ,)) + (address + offset).to_bytes(ADDRESS_BYTES, "big")
+                bytes((QspiCmd.FAST_READ,)) + (start + offset).to_bytes(ADDRESS_BYTES, "big")
             words: array = quad_words(head, tail = (RELEASE_FIELD, DRIVE_FIELD))
             n_in: int = QspiDelayPeriods.WAIT + QspiDelayPeriods.BYTE * size
             reply: array = self._frame(
@@ -272,7 +278,7 @@ class PsramPmod:
             for index in range(size):
                 first: int = QspiDelayPeriods.WAIT + QspiDelayPeriods.BYTE * index
                 data[offset + index] = (nibbles[first] << NIBBLE_BITS) | nibbles[first + 1]
-        return data
+        return data[skip:]
 
 
     def verify(self, address: int, data: object) -> None:

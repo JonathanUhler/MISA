@@ -12,7 +12,7 @@ from misa_hw.qspi_controller import (
 )
 
 from memory import MEMORY_SIZE
-from pmod import PSRAM_PAGE_SIZE, PmodBus, PmodDevice, Transaction
+from pmod import PSRAM_PAGE_SIZE, PmodBus, PmodDevice, Transaction, read_span
 from programs import RESET_VECTOR, VECTOR_TABLE_LO
 
 
@@ -333,7 +333,7 @@ def test_each_read_delay_reads_correctly_only_inside_its_window(read_delay: Read
 
 
 @mark.parametrize("presets, problem", [
-    ((18, 48, 100), "selects one of 4"),
+    (TCEM_PRESETS[:-1], "selects one of 4"),
     ((MIN_TCEM_PERIODS - 1, 48, 100, 200), f"cannot hold the {READ_FRAME_PERIODS} period read")
 ], ids = ["three-presets", "too-short"])
 @mark.filterwarnings("ignore::amaranth.hdl.UnusedElaboratable")
@@ -344,23 +344,70 @@ def test_the_controller_refuses_a_tcem_table_it_cannot_honour(presets: tuple,
     gc.collect()
 
 
-def test_a_write_replaces_a_prefetched_byte() -> None:
+# A fetch from an odd address buffers the even byte after it and that byte's partner, so the two
+# later cases store over the head and the tail of a full buffer.
+@mark.parametrize("first, target", [(0x1234, 0x1235), (0x1233, 0x1234), (0x1233, 0x1235)],
+                  ids = ("only", "head", "tail"))
+def test_a_write_replaces_a_prefetched_byte(first: int, target: int) -> None:
     held: dict = images()
-    target: int = 0x1235
     value: int = held[PmodDevice.RAM_A][target] ^ 0xFF
     bench: QspiBench = QspiBench(held)
     served: list = bench.run((
-        Request(target - 1, fetch = True),
-        Request(target, write = True, data = value, gap = PREFETCH_GAP), Request(target)
+        Request(first, fetch = True),
+        Request(target, write = True, data = value, gap = PREFETCH_GAP),
+        *(Request(addr, fetch = True) for addr in range(first + 1, target + 1))
     ))
 
     prefetch: Transaction = covering(reads(bench.pmod.transactions()), target)
-    assert prefetch is not None, "the byte after the first read was never prefetched"
-    assert served[2].data == value
+    assert prefetch is not None, f"{target:#06x} was never prefetched after the fetch of {first:#06x}"
+    assert [entry.data for entry in served[2:]] == \
+        list(held[PmodDevice.RAM_A][first + 1:target]) + [value]
+
+
+@mark.parametrize("between, kept", [
+    (Request(0x3000, gap = PREFETCH_GAP), True),
+    (Request(0x3000, write = True, data = 0x5A, gap = PREFETCH_GAP), True),
+    (Request(0x3000, gap = PREFETCH_GAP, fetch = True), False)
+], ids = ("data-read", "write-elsewhere", "fetch-elsewhere"))
+def test_only_a_fetch_elsewhere_drops_the_prefetched_bytes(between: Request, kept: bool) -> None:
+    held: dict = images()
+    bench: QspiBench = QspiBench(held)
+    served: list = bench.run((Request(0x0600, fetch = True), between, Request(0x0601, fetch = True)))
+
+    assert served[2].data == held[PmodDevice.RAM_A][0x0601]
+    frames: list = [entry for entry in reads(bench.pmod.transactions())
+                    if (entry.address <= 0x0601 < entry.address + len(entry.data))]
+    assert len(frames) == (1 if (kept) else 2), (
+        f"0x0601 was read in {len(frames)} frames around a {between}, where the prefetched byte "
+        f"should {'stay buffered' if (kept) else 'be dropped and read again'}"
+    )
+
+
+@mark.parametrize("read_delay", (ReadDelay.ZERO, ReadDelay.ONE, ReadDelay.THREE),
+                  ids = lambda delay: f"delay{delay.cycles()}")
+@mark.parametrize("tcem_preset", TCEM_PRESET_INDICES,
+                  ids = lambda index: f"tcem{TCEM_PRESETS[index]}")
+def test_a_fetch_stream_reads_each_byte_once(tcem_preset: int, read_delay: ReadDelay) -> None:
+    held: dict = images()
+    script: tuple = tuple(Request(0x2000 + offset, gap = (0, 1, 3, 0, 6, 2)[offset % 6], fetch = True)
+                          for offset in range(200))
+    bench: QspiBench = QspiBench(held, tcem_preset = tcem_preset, read_delay = read_delay,
+                                 round_trip = read_delay.cycles())
+    served: list = bench.run(script)
+
+    assert [entry.data for entry in served] == list(held[PmodDevice.RAM_A][0x2000:0x2000 + 200])
+    frames: list = reads(bench.pmod.transactions())
+    twice: list = [later.describe() for earlier, later in zip(frames, frames[1:])
+                   if (later.address < earlier.address + len(earlier.data))]
+    assert not twice, (
+        f"a sequential fetch stream read bytes again in {twice}, so a burst restarted at an odd "
+        f"byte or a prefetched byte was dropped"
+    )
 
 
 @mark.parametrize("addr, fetch, prefetched", [
     (0x0100, True, True),
+    (0x0101, True, True),
     (0x0100, False, False),
     (0x8010, False, False),
     (VECTOR_TABLE_LO - 1, False, False),
@@ -375,9 +422,10 @@ def test_only_a_fetch_or_a_vector_table_read_prefetches(addr: int, fetch: bool,
 
     assert served[0].data == held[PmodDevice.RAM_A][addr]
     frame: Transaction = covering(reads(bench.pmod.transactions()), addr)
-    assert len(frame.data) == (2 if (prefetched) else 1), (
-        f"a {'fetch' if (fetch) else 'data read'} at {addr:#06x} read {len(frame.data)} bytes, "
-        f"where it should {'prefetch the next byte' if (prefetched) else 'read only its own'}"
+    assert (frame.address, len(frame.data)) == \
+        read_span(addr, (2 + addr % 2) if (prefetched) else 1), (
+        f"a {'fetch' if (fetch) else 'data read'} at {addr:#06x} was sent as {frame.describe()}, "
+        f"where it should {'prefetch the next byte, and its partner if it is even' if (prefetched) else 'read only its own'}"
     )
 
 
@@ -392,9 +440,9 @@ def test_each_data_read_is_its_own_single_byte_frame() -> None:
     assert [entry.data for entry in served] == \
         list(held[PmodDevice.RAM_A][first:first + len(script)])
     frames: list = [(entry.address, len(entry.data)) for entry in reads(bench.pmod.transactions())]
-    assert frames == [(request.addr, 1) for request in script], (
-        f"sequential data reads were sent as the frames {frames}, where each should read exactly "
-        f"its own byte so that a read with side effects happens once"
+    assert frames == [read_span(request.addr, 1) for request in script], (
+        f"sequential data reads were sent as the frames {frames}, where each should read no "
+        f"further than its own byte"
     )
 
 

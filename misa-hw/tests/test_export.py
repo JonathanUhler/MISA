@@ -174,8 +174,8 @@ def test_the_board_constants_match_the_hardware_tables(constants: dict) -> None:
         "CMD": CMD_PERIODS, "ADDR": ADDR_PERIODS, "WAIT": WAIT_PERIODS, "BYTE": BYTE_PERIODS
     }
     assert class_members(constants, "TcemPreset") == {
-        "CLK_FREQ_4_5": 0, "CLK_FREQ_12": 1, "CLK_FREQ_25": 2, "CLK_FREQ_50": 3,
-        "SCK_PERIODS_18": 0, "SCK_PERIODS_48": 1, "SCK_PERIODS_100": 2, "SCK_PERIODS_200": 3
+        "CLK_FREQ_5": 0, "CLK_FREQ_12": 1, "CLK_FREQ_25": 2, "CLK_FREQ_50": 3,
+        "SCK_PERIODS_20": 0, "SCK_PERIODS_48": 1, "SCK_PERIODS_100": 2, "SCK_PERIODS_200": 3
     }
     assert class_members(constants, "ChipSelect") == {cs.name: cs.value for cs in ChipSelect}
     assert class_members(constants, "QspiCmd") == {cmd.name: cmd.value for cmd in QspiCmd}

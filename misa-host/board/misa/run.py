@@ -27,7 +27,7 @@ def report(board: Board, summary: str) -> None:
 
 
 def fastest_tcem_preset(hz: int) -> int:
-    fastest: int = TcemPreset.CLK_FREQ_4_5
+    fastest: int = TcemPreset.CLK_FREQ_5
     for preset in range(1 << SettingsPin.TCEM_PRESET_WIDTH):
         if (TcemPreset.min_clock_hz(preset) <= hz):
             fastest = preset

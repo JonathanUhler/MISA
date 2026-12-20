@@ -273,6 +273,11 @@ The controller reads with QPI Fast Read (`0Bh`) and 4 wait cycles, as the PSRAM'
 specifies. The flash defaults to 2 dummy clocks for that command, so a host that boots from the
 flash must also send Set Read Parameters (`C0h`) to select 4.
 
+Every read starts at an even address. A read from an odd address starts a burst from the even
+address below it, and the controller discards that initial byte. The APS6404L PSRAM returns the
+wrong data after the first byte of a Fast Read that starts at an odd address, despite its datasheet
+claiming that the memory is byte addressable. Writes in the memory controller begin at any address.
+
 Further, the memory controller assumes that all 64kB of memory are mapped with inherent read, write,
 and execute capabilities. This decision was also motivated by complexity (and avoiding committing to
 a particular memory map in silicon). If a memory is attached which does not meet those properties,
@@ -317,17 +322,25 @@ There are two important constraints that the controller is aware of:
 The QSPI controller drives `mem_ready` and `mem_read_data` from registers and not combinationally
 based on the request being answered. This is slightly better for the critical path. Memory requests
 from the core are addressed with a minimum of one cycle of latency (i.e. never in the same cycle
-that the request was made). This includes requests served by the single-byte prefetch buffer in the
-memory controller, which takes one cycle when the controller is idle. A request for the byte the
-buffer is still fetching is answered one cycle after that fetch completes.
+that the request was made). This includes requests served by the two-byte prefetch buffer in the
+memory controller, which take one cycle, even while the controller is reading further ahead. A
+request for the byte the buffer is still fetching is answered one cycle after that fetch completes.
 
 The controller only reads ahead of the core after serving an instruction fetch (with `mem_fetch`
 set) or a read of the vector table at `0xFFF0 - 0xFFFF`. After those reads it keeps the burst open
-and reads the next byte into the prefetch buffer, which serves `FETCH_HI` after `FETCH_LO`, the next
-`FETCH_LO` while the core decodes and executes, and `VECTOR_HI` after `VECTOR_LO`. Every other read,
-including every `LD` outside the vector table, is sent as its own frame which reads exactly one byte
-and then closes. A data read served from the prefetch buffer also closes the burst, rather than
-letting the controller read the byte after it.
+and reads the next bytes into the prefetch buffer, which holds them in address order. It reads an
+even byte only together with the odd byte after it, and only when both the buffer and the tCEM
+preset can fit the double load, so that a burst never pauses or closes at an odd start address. The
+buffer serves `FETCH_HI` after `FETCH_LO`, the next instruction while the core decodes and executes,
+and `VECTOR_HI` after `VECTOR_LO`. The controller starts on the next pair while the core takes the
+last buffered byte. Every other read, including every `LD` outside the vector table, is sent as its
+own frame which reads exactly one byte and then closes. A data read served from the prefetch buffer
+also closes the burst, rather than letting the controller read the byte after it.
+
+Data reads (and writes to bytes that the buffer does not hold) leave the buffer valid, so the
+instruction after an `LD` or `ST` is often served from it without reopening the code burst. The
+buffer is invalidated by an instruction fetch or vector table read of a byte that it does not hold,
+by a write to a byte that it does hold, or when the host revokes the memory bus grant.
 
 The controller does not copy a request into internal registers before sending it. While it sends the
 command, address, and write data, it reads `mem_addr` and `mem_write_data` one nibble ahead into a
