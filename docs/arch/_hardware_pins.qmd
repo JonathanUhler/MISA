@@ -35,8 +35,8 @@ While `rst_n` is low, the data lines carry the memory settings instead, which `T
 | SD1:SD0 | `read_delay`, encoded as described under Read Sampling.  |
 | SD3:SD2 | `tcem_preset`, encoded as described under tCEM Presets.  |
 
-Leaving every data line low selects a one clock read delay and the 18 period tCEM preset, which work
-at any clock from 4.5 MHz up to the limit of the Tiny Tapeout pads, at the cost of performance.
+Leaving every data line low selects a one clock read delay and the 20 period tCEM preset, which work
+at any clock from 5 MHz up to the limit of the Tiny Tapeout pads, at the cost of performance.
 
 #### Diagnostic Views
 

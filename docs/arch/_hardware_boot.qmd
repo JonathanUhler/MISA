@@ -73,7 +73,7 @@ To stop the clock as well:
 1. With the clock running, raise `ui_in[7]` and wait for `CORE_STATUS` to report `PAUSED` or
    `HALTED`.
 2. Lower `ui_in[1]` and wait for `bus_claim` (in `MEMORY_STATUS`) to fall. This closes an open burst
-   at once, and discards the controller's prefetched byte, so the core next reads whatever the host
+   at once, and discards the controller's prefetched bytes, so the core next reads whatever the host
    leaves in memory.
 3. Stop the clock.
 

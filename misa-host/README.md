@@ -20,8 +20,8 @@ constants module, which is the default for every `hz` argument in the `Board` cl
 ## Quickstart
 
 For full details on programming with the host code, see the Programmer API section. To get started
-running MISA machine code, use the following. **Note that nothing can be plugged in to nor driving
-the bidirectional bus at this point.**
+running MISA machine code from the host's memory model, use the following. **Note that nothing can
+be plugged in to nor driving the bidirectional bus for this.**
 
 ```
 make fpga-run FPGA_IMAGE=/path/to/memory.bin
@@ -31,6 +31,31 @@ Where `FPGA_IMAGE` specifies the path to a flat 64 KiB image produced by `misa-l
 uploads the image to the attached Tiny Tapeout demo board, initializes a `PsramModel` with the image
 contents, boots the MISA design, and then steps the clock until the core halts (or a very large
 number of cycles are reached).
+
+To run the image from a PSRAM on the QSPI Pmod instead, plug the Pmod in to the bidirectional bus
+and set `FPGA_PMOD`:
+
+```
+make fpga-run FPGA_IMAGE=/path/to/memory.bin FPGA_PMOD=1
+```
+
+The host then loads the image into the PSRAM through the PIO, boots the design with its clock
+running freely at `FPGA_CLOCK_HZ`, and waits until the core halts (or a time limit passes), before
+it freezes the design and prints a summary.
+
+To load a PSRAM without running it, hold the design off the bus and use `PsramPmod` from the board's
+REPL:
+
+```python
+from misa.board import Board
+from misa.pmod import PsramPmod
+
+board = Board.connect("<design>", pmod = True)
+board.retire()
+with PsramPmod(board, device_select = 0) as psram:
+    psram.init()
+    psram.load("/misa-image.bin")
+```
 
 The make variable `FPGA_RUN_ARGS` can be used to pass additional arguments to the `misa.run.run()`
 call that `fpga-run` performs. Any Python syntax is acceptable. See the Programmer API for more
@@ -81,7 +106,7 @@ While a lease is held, the following are guaranteed:
   or `LOOKAHEAD`. The design is reading from the host, and it cannot drive the data lines until it
   has raised its chip select to end the frame.
 
-##### `@classmethod def connect(cls, name: str, tt: object = None, pmod: bool = False) -> object`
+##### `@classmethod def connect(cls, name: str, tt: object = None, *, pmod: bool = False) -> object`
 
 The intended constructor for `Board` objects, which performs pin checks, selects the design, and
 stops the clock.
@@ -92,8 +117,7 @@ stops the clock.
 - `tt`: The Tiny Tapeout `Demoboard` to interface with. By default, will instantiate a demoboard
   itself.
 - `pmod`: Whether a memory Pmod is plugged in. The board cannot detect it, so it **must** be
-  declared properly here. By default `pmod = True`, which prevents software memory models from
-  driving the uio bus. **Never set `pmod = False` when external hardware is driving the uio bus.**
+  declared properly here. **By default `pmod = False`, which allows the host to drive the bus**.
   
 **Returns** the initialized `Board` object that can be used to perform other operations.
 
@@ -101,19 +125,23 @@ stops the clock.
 back what the host drives on it (which means something else is driving the input bus), or if the
 RP2350 cannot stop driving a uio pin.
 
-##### `def boot(self, memory: object = None, pause: int = 0) -> None`
+##### `def boot(self, *, device_select: int = ChipSelect.RAM_A, read_delay: int = ReadDelay.ONE, tcem_preset: int = TcemPreset.CLK_FREQ_5, pause: int = 0, hz: int = CLOCK_HZ) -> None`
 
 Performs the design boot sequence described in the ISA and hardware manual. After this method
 returns, the design will be running with reset released, the bidirectional bus released (not being
 driven by the host code), and the input bus set to grant the bidirectional bus to the design (along
 with other input pins as described in the arguments list below).
 
-`boot()` first releases the bidirectional pins and steps the clock once in reset, because the reset
-is synchronous: a design that still holds the bus lets go of it only at that clock edge. Only then
-does it drive the memory settings, under a `BUS_RELEASED` lease.
+`boot()` first releases the bidirectional pins and puts the design in reset. The reset is
+synchronous, so a design that still holds the bus lets go of it only at a clock edge. If the clock
+is free-running, `boot()` waits for the design to release the bus before it stops the clock, and it
+then steps the clock once in reset. Only then does it drive the memory settings, under a
+`BUS_RELEASED` lease.
 
-`boot()` stops any free-running clock and steps the clock itself, so the clock is stopped when it
-returns, and the design only advances through `step()`, `run()`, or `start_pwm()`.
+Without a Pmod, `boot()` steps the clock itself and leaves it stopped, so the design only advances
+through `step()`, `run()`, or `start_pwm()`. With a Pmod, it starts the clock at `hz` before it
+grants the bus, because a clock stepped by hand would hold a chip select low past the PSRAM's tCEM,
+so it returns with the design running.
 
 **Arguments**
 
@@ -124,11 +152,16 @@ returns, and the design only advances through `step()`, `run()`, or `start_pwm()
   `ReadDelay.ONE`.
 - `tcem_preset`: The tCEM period preset setting to reset the design under. See the "Clock and
   Timing" section of the hardware manual for more information about this setting. By default,
-  `TcemPreset.CLK_FREQ_4_5` / `TcemPreset.SCK_PERIODS_18`.
+  `TcemPreset.CLK_FREQ_5` / `TcemPreset.SCK_PERIODS_20`.
 - `pause`: The value for `ui_in[7]`, which causes the design to pause at the first instruction
   boundary if set. This value is held after the boot completes, so the design can be set up but
   paused before executing its first instruction. Pausing does not stop the design from loading the
   reset vector address (or handling a fault related to that load).
+- `hz`: With a Pmod, the clock to run the design at, which must be at least
+  `TcemPreset.min_clock_hz(tcem_preset)`. By default, `CLOCK_HZ`. It is not used without a Pmod.
+
+**Raises** `BoardError`, before changing anything, if a Pmod is plugged in and `hz` is too slow for
+`tcem_preset` (see `check_clock()`).
 
 ##### `def set_rst(self, rst: int) -> None`
 
@@ -136,8 +169,12 @@ Holds the design in reset if `rst` is truthy, and releases it otherwise. `rst` i
 opposite of the `rst_n` pin it drives. The reset is synchronous, so the design only resets at the
 next rising clock edge.
 
+The design latches its memory settings from the data lines again while it is in reset, so entering
+reset makes the host forget the design's tCEM preset until `boot()` sets one.
+
 **Raises** `BoardError` if releasing reset would let the design claim the bus while the host drives
-it (see Driving the Bidirectional Bus).
+it (see Driving the Bidirectional Bus), or if a Pmod is plugged in and the clock is free-running,
+because the host no longer knows the design's preset (see `check_clock()`). Use `boot()` instead.
 
 ##### `def get_rst(self) -> int`
 
@@ -176,7 +213,7 @@ before it can make another request.
 
 Drives `nibble` on the four QSPI data lines, where bit `i` is driven on SD`i`. The QSPI clock and
 chip select are not driven. If the host is not already driving the data lines, `drive_sd()` first
-takes out a lease.
+takes out a lease. It refuses while the pins are lent with `lend_uio()`.
 
 **Arguments**
 
@@ -188,10 +225,26 @@ clock is free-running.
 ##### `def release_uio(self) -> None`
 
 Stops the host driving every bidirectional pin and ends its lease. The pull-ups that `connect()`
-enables then hold high any pin that the design does not drive.
+enables then hold high any pin that the design does not drive. Pins lent with `lend_uio()` are made
+plain RP2350 inputs with pull-ups again first, which takes them back from the PIO.
 
 **Raises** `BoardError` if the RP2350 still drives a uio pin afterwards. `connect()` again resets
 the pins.
+
+##### `def lend_uio(self, mask: int) -> None`
+
+Lends the bidirectional pins in `mask` to another driver of the RP2350, such as the PIO that
+`PsramPmod` uses, under a `BUS_RELEASED` lease. The borrower takes the pins over itself, so the
+`Board` no longer controls or checks them until `release_uio()` takes them back. uio pin `i` is
+RP2350 GPIO `Board.UIO_GPIO_BASE + i`. While the pins are lent, `drive_sd()` refuses to drive them,
+and the lease guards `set_rst()`, `set_ui_in()`, and `start_pwm()` as usual.
+
+**Arguments**
+
+- `mask`: The uio pins to lend, one bit per pin.
+
+**Raises** `BoardError` if `connect()` was not told that a Pmod is plugged in, if the host already
+drives the bidirectional pins, or if no `BUS_RELEASED` lease can be taken (see `Lease`).
 
 ##### `def get_uo_out(self, view: int = None) -> int`
 
@@ -292,10 +345,16 @@ Steps the design by one clock cycle (a rising and then a falling edge). The cloc
 manual control (after `connect()`, `boot()`, `stop_clock()`, or `stop_pwm()`), not free-running from
 `start_pwm()`.
 
+With a Pmod, `step()` only steps a design that cannot claim the bus: one held in reset, or one whose
+`bus_granted` has been low for `SYNC_STAGES` steps (as after `freeze()`). Once the design opens a
+memory frame, every step would hold its chip select low past the PSRAM's tCEM, so a design with a
+Pmod runs from a free-running clock instead.
+
 **Returns** the levels on the bidirectional pins after the step, as `get_uio_out()` reads them.
 
-**Raises** `BoardError` if the clock is free-running, or if the host still drives the data lines
-after the last step ended a read frame. In that case it releases them first.
+**Raises** `BoardError` if the clock is free-running, if a Pmod is plugged in and the design could
+claim the bus, or if the host still drives the data lines after the last step ended a read frame. In
+that case it releases them first.
 
 ##### `def run(self, memory: object, limit: int, interrupts: tuple = ()) -> int`
 
@@ -326,35 +385,48 @@ told that a Pmod is plugged in.
 
 ##### `def start_pwm(self, hz: int = CLOCK_HZ) -> None`
 
-Starts the clock running freely at `hz` from the RP2350.
+Starts the clock running freely at `hz` from the RP2350. With a Pmod and the design out of reset,
+`hz` must pass `check_clock()` for the preset that `boot()` set.
 
 **Raises** `BoardError` if the host is driving the data lines, because it cannot keep up with a
-free-running clock. Call `release_uio()` first. `run_ms()` and `unfreeze()` raise in the same way.
+free-running clock (call `release_uio()` first), or if `check_clock()` refuses `hz`. `run_ms()` and
+`unfreeze()` raise in the same way.
 
 ##### `def stop_pwm(self) -> None`
 
-Stops the free-running clock, resets the RP2350 system clock with the SDK's `reset_system_clock()`,
-and returns the clock pin to manual control with `stop_clock()`.
+Stops the free-running clock and returns the clock pin to manual control with `stop_clock()`, and
+then resets the RP2350 system clock with the SDK's `reset_system_clock()`.
+
+**Raises** `BoardError` as `stop_clock()` does, with the clock still running.
 
 ##### `def stop_clock(self) -> None`
 
 Stops any free-running clock and holds the clock pin low under manual control, ready for `step()`.
 Unlike `stop_pwm()`, it leaves the RP2350 system clock alone.
 
+With a Pmod, it refuses to stop a free-running clock while the design may hold the memory bus
+(`bus_granted` is high with the design out of reset, or `bus_claim` is high), because a stopped
+clock would hold a chip select low past the PSRAM's tCEM. `freeze()` stops such a design safely.
+`connect()` stops the clock before it drives any input, while the design has only just been loaded
+onto the FPGA.
+
+**Raises** `BoardError` if a Pmod is plugged in and the design may hold the memory bus.
+
 ##### `def run_ms(self, ms: int, hz: int = CLOCK_HZ) -> None`
 
-Runs the clock freely at `hz` for `ms` milliseconds, then stops it with `stop_pwm()`. The host
-answers no memory traffic meanwhile, so the design sees only what is on the Pmod (or the pull-ups,
-if nothing is plugged in).
+Runs the clock freely at `hz` for `ms` milliseconds, then stops it: through `freeze()` if a Pmod is
+plugged in and the design may hold the memory bus, and with `stop_pwm()` otherwise. Without a Pmod,
+the host answers no memory traffic meanwhile, so the design sees only the pull-ups.
 
 ##### `def freeze(self) -> None`
 
 Stops a running design at an instruction boundary and takes back the memory bus, following "To stop
 the clock as well" under Pausing the Core in the hardware manual: it pauses the core, waits for it
 to stop, revokes the bus grant, waits for the design to release the bus, and then stops the clock.
-It then steps the clock `SYNC_STAGES` times, so that the low grant has passed the design's
-synchronizer. The clock must be free-running from `start_pwm()`. Afterwards the host may drive the
-bus, for example to inspect memory.
+The design lets go of the bus only once the low grant has passed its synchronizer, so `freeze()`
+counts `bus_granted` as low for `SYNC_STAGES` steps without stepping the clock. The clock must be
+free-running from `start_pwm()`. Afterwards the host may drive the bus, for example to inspect
+memory with `PsramPmod`.
 
 **Raises** `BoardError` if the core does not stop, or the design does not release the bus, within
 100 ms each.
@@ -377,8 +449,8 @@ on the way out.
 
 ### `constants.py`
 
-Generated from the misa-hw sources and contains pin positions, field layouts, and state encodings
-as useful named constants and classes.
+Generated from the misa-hw sources and contains pin positions, field layouts, and state encodings as
+useful named constants and classes.
 
 #### Scalars
 
@@ -387,6 +459,7 @@ as useful named constants and classes.
 | `CLOCK_HZ` | The clock the bitstream targets, set by `FPGA_CLOCK_HZ`, and the default `hz` of every `Board` method. |
 | `SYNC_STAGES` | The flip-flops in the synchronizers on `bus_granted` and `pause`, so the clocks before the design sees them change. |
 | `PAGE_BITS` | Address bits within a PSRAM page, inside which a burst wraps. |
+| `TCEM_NS` | The PSRAM's tCEM, the longest it may stay selected, in nanoseconds. Both the design's tCEM presets and `PsramPmod`'s frames keep within it. |
 
 #### Classes
 
@@ -401,9 +474,9 @@ the generated module and, for the pins and views, in the hardware manual.
 | `UioPin` | The positions of uio pin of each Pmod signal. |
 | `ChipSelect` | The memory devices on the Pmod. `ChipSelect.from_device_select(device_select)` returns the device that a `device_select` value (`ui_in[3:2]`) addresses. |
 | `ReadDelay` | The encodings of the `read_delay` setting. |
-| `TcemPreset` | The `tcem_preset` values, with aliases for both the slowest clock it is safe at (e.g. `CLK_FREQ_4_5`) and its SCK period limit (e.g. `SCK_PERIODS_18`). `TcemPreset.sck_periods(preset)` returns the limit for either variant. |
+| `TcemPreset` | The `tcem_preset` values, with aliases for both the slowest clock it is safe at (e.g. `CLK_FREQ_5`) and its SCK period limit (e.g. `SCK_PERIODS_20`). `TcemPreset.sck_periods(preset)` returns the limit and `TcemPreset.min_clock_hz(preset)` the slowest safe clock in Hz, for either variant. |
 | `QspiDelayPeriods` | The SCK periods in each phase of a frame: `CMD`, `ADDR`, `WAIT` (read frames only), and `BYTE` (per data byte). |
-| `QspiCmd` | The QSPI commands that the memory controller issues. |
+| `QspiCmd` | The QSPI command codes: the two that the memory controller issues (`WRITE` and `FAST_READ`), those that the host uses to set up a PSRAM, and the other quad mode commands that an APS6404L accepts. |
 | `DiagView` | The diagnostic views, numbered as `ui_in[6:4]` selects them. |
 | `ViewField` | The names of the fields of the views. |
 | `CoreState` | The encodings of the core's states. |
@@ -485,29 +558,68 @@ such as `CS_FLASH=1 SD0=1 SD1=1 SCK=0 SD2=1 SD3=1 CS_RAM_A=1 CS_RAM_B=1`.
 
 ### `run.py`
 
-Runs a memory image on the design from start to finish with a `PsramModel` serverd by the host. This
-module **must not** be used with any external hardware connected to or driving the bidirectional
-pins. The `run` function will cause the host code to drive the memory bus.
+Runs a memory image on the design from start to finish, either from a `PsramModel` served by the
+host, or from a PSRAM on the QSPI Pmod. With the memory model, the host drives the memory bus, so
+nothing else may be connected to or driving the bidirectional pins.
 
 #### `CYCLE_LIMIT: int = 1_000_000`
 
 The default cycle limit of `run_image()`.
 
-#### `def run(name: str, path: str, tt: object = None, **options: object) -> None`
+#### `TIME_LIMIT_MS: int = 10_000`
 
-Connects to the board, runs an image with `run_image()`, and retires the board. **Do not** use this
-function if anything is driving the bidirectional bus.
+The default time limit of `run_pmod()`.
+
+#### `def run(name: str, path: str, tt: object = None, pmod: bool = False, **options: object) -> None`
+
+Connects to the board, runs an image with `run_pmod()` or `run_image()`, and retires the board.
 
 **Arguments**
 
 - `name`: The name of the shuttle design to select, as for `Board.connect()`.
 - `path`: The path of the image on the RP2350's filesystem.
 - `tt`: The Tiny Tapeout `Demoboard`, as for `Board.connect()`.
-- `options`: Keyword arguments passed on to `run_image()`: `limit`, `interrupts`, `device_select`,
-  `read_delay`, and `tcem_preset`.
+- `pmod`: Whether to run from a PSRAM on the Pmod with `run_pmod()`, rather than from the host's
+  memory model with `run_image()`. **Do not** run from the model if anything is driving the
+  bidirectional bus.
+- `options`: Keyword arguments passed on to `run_pmod()` or `run_image()`.
 
 `make fpga-run` copies `FPGA_IMAGE` to `/misa-image.bin` on the board and calls `run('<design>',
-'/misa-image.bin', <FPGA_RUN_ARGS>)`, so the options are given as above.
+'/misa-image.bin', <FPGA_RUN_ARGS>)`, adding `pmod = True` if `FPGA_PMOD` is set, so the options are
+given as above.
+
+#### `def run_pmod(board: Board, path: str, limit_ms: int = TIME_LIMIT_MS, device_select: int = 0, read_delay: int = 0, tcem_preset: int = None, hz: int = CLOCK_HZ, sck_hz: int = PsramPmod.DEFAULT_SCK_HZ, verify: bool = True) -> int`
+
+Holds the design in reset with `Board.retire()`, loads an image into a PSRAM with `PsramPmod.init()`
+and `PsramPmod.load()`, boots `board` with its clock running at `hz`, waits until the core halts or
+`limit_ms` milliseconds pass, and then stops the design with `Board.freeze()` and prints a summary
+of the form:
+
+```
+<state> after <ms> ms at <hz> Hz (<cycles> cycles) with tcem_preset=<preset>, after a <load> ms load
+PC=<pc> CAUSE=<cause> FAULT=<fault>
+```
+
+`<state>` is `HALTED`, or `PAUSED` if the time limit passed first. Like `run_image()`, it leaves the
+design frozen rather than retired, so the diagnostic views and the PSRAM can still be read.
+
+**Arguments**
+
+- `board`: A `Board` connected with `pmod = True`.
+- `path`: The path of the image on the RP2350's filesystem.
+- `limit_ms`: The most milliseconds to let the design run.
+- `device_select`: The `ui_in[3:2]` value, which picks the PSRAM to load and run from.
+- `read_delay`: The `read_delay` memory setting, a `ReadDelay` value.
+- `tcem_preset`: The `tcem_preset` memory setting, a `TcemPreset` value. By default, the fastest
+  preset that `hz` is safe for, from `fastest_tcem_preset()`.
+- `hz`: The clock to run the design at.
+- `sck_hz`: The SCK frequency to load the PSRAM at, as for `PsramPmod`.
+- `verify`: Whether to read the image back after loading it, as for `PsramPmod.load()`.
+
+**Returns** the milliseconds that the design ran for.
+
+**Raises** `BoardError` before loading anything if `hz` is too slow for `tcem_preset` (see
+`Board.check_clock()`), or as `PsramPmod` and `Board.freeze()` do.
 
 #### `def run_image(board: Board, path: str, limit: int = CYCLE_LIMIT, interrupts: tuple = (), device_select: int = 0, read_delay: int = 0, tcem_preset: int = 0) -> int`
 
@@ -540,3 +652,161 @@ board booted and does not call `retire()`, so the diagnostic views can still be 
 
 **Raises** `PsramError` if the image is not exactly 64 KiB, or if the design breaks the QSPI
 protocol.
+
+### `pmod.py`
+
+Drives the APS6404L PSRAMs on the QSPI Pmod from the host while the design is held off the bus. This
+module resets the PSRAMs, puts them in quad mode, and reads and writes their memory. The Pmod's
+flash is not supported.
+
+#### `class PmodError(Exception)`
+
+An exception type that's raised by `PsramPmod` and `QspiEngine` to indicate errors.
+
+#### `class PsramPmod`
+
+A connection to one PSRAM on the Pmod, made through PIO.
+
+**Attributes**
+
+- `DEFAULT_SCK_HZ`: The default target SCK frequency, 10 MHz.
+- `MAX_SCK_HZ`: The fastest allowed target, 16 MHz, which is the fastest PIO QSPI clock that Tiny
+  Tapeout's own Pmod flash scripts use on these pins.
+- `FRAME_BYTES`: The most data bytes that one frame carries. It is even, so every frame of a read
+  starts at an even address.
+
+##### `def __init__(self, board: Board, device_select: int, sck_hz: int = DEFAULT_SCK_HZ, engine: object = None) -> None`
+
+Creating a `PsramPmod` does not drive the pins (see `open()`).
+
+**Arguments**
+
+- `board`: A `Board` that was connected with `pmod = True`.
+- `device_select`: The `ui_in[3:2]` value of the PSRAM to drive, as for `Board.boot()`. It must
+  address `ChipSelect.RAM_A` or `ChipSelect.RAM_B`.
+- `sck_hz`: The target SCK frequency. The PIO divides the RP2350 system clock by a whole number, so
+  the clock that it uses is the fastest one at or below the target.
+- `engine`: The `QspiEngine` (or compatible object) that runs the frames. By default, a new
+  `QspiEngine`.
+
+**Raises** `PmodError` if `device_select` addresses the flash, if `sck_hz` is not between 1 and
+`MAX_SCK_HZ`, or if the longest frame would hold the chip select low past tCEM at that clock (below
+about 7.5 MHz at the RP2350's default 150 MHz).
+
+##### `def open(self) -> None`
+
+Lends the data lines, SCK, and the PSRAM's chip select to the PIO with `Board.lend_uio()`, and
+prepares the PIO. The design must already be held off the bus, either in reset (as `retire()` leaves
+it) or with `bus_granted` revoked (as `freeze()` leaves it). `with PsramPmod(...) as psram:` calls
+`open()` and then `close()` when `psram` goes out of scope.
+
+**Raises** `BoardError` as `lend_uio()` does, or `PmodError` if PIO 2 already holds programs that
+keep its GPIO base from moving.
+
+##### `def close(self) -> None`
+
+Stops the PIO and takes the pins back with `Board.release_uio()`, which leaves the chip select
+pulled high.
+
+##### `def init(self) -> None`
+
+Prepares the PSRAM for the design by resetting it with `reset()`, checking it with `read_id()`, and
+putting it in quad mode with `enter_quad()`. The PSRAM can start in either SPI or quad mode, for
+example after an earlier session.
+
+**Raises** `PmodError` if the PSRAM does not report a good die, naming what it answered, or noting
+that nothing answered.
+
+##### `def reset(self) -> None`
+
+Sends Reset Enable and Reset in quad mode, which resets a PSRAM left in quad mode, and then again in
+SPI mode, which is the reset that the datasheet requires after power-up. A PSRAM in SPI mode ignores
+the quad pair. Afterwards the PSRAM is in SPI mode.
+
+##### `def read_id(self) -> (int, int)`
+
+Sends Read ID, which the PSRAM answers only in SPI mode.
+
+**Returns** the manufacturer byte and the known good die byte, which is `0x5D` for a die that passed
+its tests and `0x55` for one that failed. Nothing answering reads as `(0xFF, 0xFF)`.
+
+##### `def enter_quad(self) -> None`
+
+Sends Enter Quad Mode, which moves a PSRAM in SPI mode to quad mode.
+
+##### `def write(self, address: int, data: object) -> None`
+
+Writes `data` (bytes or another buffer) to the PSRAM in quad mode with `QspiCmd.WRITE`, as the
+memory controller does.
+
+**Raises** `PmodError` if the bytes do not all fit in the 64 KiB that MISA addresses.
+
+##### `def read(self, address: int, count: int) -> bytearray`
+
+Reads `count` bytes from the PSRAM in quad mode with `QspiCmd.FAST_READ` and its
+`QspiDelayPeriods.WAIT` wait periods, as the memory controller does. Like the controller, it starts
+a read from an odd address at the byte below it and drops that byte. The APS6404L returns the wrong
+data after the first byte of a Fast Read that starts at an odd address (see the hardware manual's
+`QspiController` section).
+
+**Returns** the bytes read.
+
+**Raises** `PmodError` if the bytes do not all fit in the 64 KiB that MISA addresses.
+
+##### `def verify(self, address: int, data: object) -> None`
+
+Reads the PSRAM back one page at a time and compares it with `data`.
+
+**Raises** `PmodError` naming the first address that reads back differently.
+
+##### `def load(self, path: str, verify: bool = True) -> None`
+
+Writes the 64 KiB image at `path` to address 0, and then checks it with `verify()` unless `verify`
+is false.
+
+**Raises** `PsramError` if the file is not exactly 64 KiB, as `PsramModel.load()` does, or
+`PmodError` as `verify()` does.
+
+##### `@classmethod def probe(cls, board: Board, sck_hz: int = DEFAULT_SCK_HZ, engine: object = None) -> dict`
+
+Resets each PSRAM on the Pmod and reads its ID, as a check of what is plugged in. Each PSRAM is left
+in SPI mode, so call `init()` before using one.
+
+**Returns** a dictionary from each PSRAM's `ChipSelect` to what `read_id()` returned for it.
+
+### `pio.py`
+
+The PIO programs that clock QSPI frames onto the uio pins, and the `QspiEngine` that runs them for
+`PsramPmod`. It runs only under MicroPython. It uses state machine 0 of PIO 2, and moves that PIO's
+GPIO base to 16 so that it reaches GPIO 32 (uio7), so nothing else may use PIO 2 while a `PsramPmod`
+is open.
+
+Before each frame the engine sets the state machine's `X` and `Y` to the frame's lengths, fills its
+transmit FIFO while it is stopped, and then starts it, so the chip select falls only once the whole
+frame is queued. The frame ends by pushing a word after the chip select rises. In quad mode each
+nibble travels as a five-bit field of `uio[5:1]` (where SCK sits between SD1 and SD2), six fields to
+a FIFO word.
+
+#### `class QspiEngine`
+
+##### `def __init__(self, sck_hz: int) -> None`
+
+Picks the clock divider for `sck_hz`. The `sys_hz`, `divider`, and `sck_hz` attributes then hold the
+system clock, the divider, and the resulting SCK frequency.
+
+##### `def start(self) -> None` and `def stop(self) -> None`
+
+Prepare PIO 2 (moving its GPIO base if needed), and stop it again and remove the programs that the
+engine loaded.
+
+##### `def select(self, lanes: int, cs_pin: int) -> None`
+
+Sets up the state machine for SPI (`Lanes.SERIAL`) or quad (`Lanes.QUAD`) frames on the chip select
+at uio pin `cs_pin`, which it drives high before enabling it.
+
+##### `def frame(self, words: array, shift: int, n_out: int, n_in: int, replies: array) -> None`
+
+Runs one frame: `n_out` SCK periods out from `words` (each shifted left by `shift`) and then `n_in`
+in, and fills `replies` with the words that the state machine pushes.
+
+**Raises** `PmodError` if the frame does not finish within 10 ms.

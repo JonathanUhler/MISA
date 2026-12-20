@@ -10,10 +10,11 @@ from misa_hw.tt_um_misa import DiagView
 from compare import DivergenceError, check_lengths, format_divergence, lockstep
 from generators import DEFAULT_EXTNS
 from memory import FixedLatency, MemMap, memmap_hole
-from pmod import ALL_LINES, Phase, PmodDevice, QpiDevice, Transaction
+from pmod import ALL_LINES, Phase, PmodDevice, QpiDevice, Transaction, read_span
 from programs import (
-    INTTEST_PIN_STEP, PROGRAM_BASE, RESET_VECTOR, VECTOR_TABLE_LO, alu_inst, block_image,
-    bringup_image, cause_kind, cause_status, expect_finish, halt_inst, jmp_inst, load_inst, set_inst
+    INTTEST_PIN_STEP, PROGRAM_BASE, RESET_VECTOR, VECTOR_TABLE_LO, addr_of, alu_inst, block_image,
+    bringup_image, cause_kind, cause_status, expect_finish, halt_inst, instruction, jmp_inst,
+    load_inst, set_inst, store_inst
 )
 from spec import SpecDriver
 from state import MisaState
@@ -47,6 +48,12 @@ MEMORY_STATUS_CLAIM_BIT: int = 6
 
 DATA_READS: tuple = (0x0200, 0x8010, VECTOR_TABLE_LO - 1)
 VECTOR_TABLE_READ: int = VECTOR_TABLE_LO + 4
+
+# Preset 0 never keeps a burst open long enough to buffer the instruction after a store.
+STORE_AHEAD_SETTINGS: tuple = tuple(
+    (delay, preset) for delay in (ReadDelay.ZERO, ReadDelay.ONE, ReadDelay.THREE) for preset in (1, 3)
+)
+STORE_AHEAD_VALUE: int = 0x5A
 
 STATE_NAMES: dict = {code: state.name for state, code in CORE_STATE_CODES.items()}
 FETCH_LO_CODE: int = CORE_STATE_CODES[CoreState.FETCH_LO]
@@ -187,17 +194,50 @@ def test_only_fetches_and_vector_table_reads_prefetch_on_the_top(top: TopTarget,
                 if (entry.address <= addr < entry.address + len(entry.data))]
 
     for addr in DATA_READS:
-        assert [(entry.address, len(entry.data)) for entry in covering(addr)] == [(addr, 1)], (
-            f"the LD of {addr:#06x} should be sent as one frame reading only its own byte, and "
-            f"was sent as {[entry.describe() for entry in covering(addr)]}"
+        assert [(entry.address, len(entry.data)) for entry in covering(addr)] == \
+            [read_span(addr, 1)], (
+            f"the LD of {addr:#06x} should be sent as one frame reading no further than its own "
+            f"byte, and was sent as {[entry.describe() for entry in covering(addr)]}"
         )
     for addr, label in ((VECTOR_TABLE_READ, "the LD"), (RESET_VECTOR, "the reset vector read")):
-        assert [(entry.address, len(entry.data)) for entry in covering(addr)] == [(addr, 2)], (
+        assert [(entry.address, len(entry.data)) for entry in covering(addr)] == \
+            [read_span(addr, 2)], (
             f"{label} of {addr:#06x} is in the vector table, so it should prefetch the byte after "
             f"it, and was sent as {[entry.describe() for entry in covering(addr)]}"
         )
     assert len(covering(PROGRAM_BASE)[0].data) > 2, \
         "the first instruction fetches did not continue one burst"
+
+
+def store_ahead_image(ahead: int, high: bool, after_load: bool, lead: int) -> bytes:
+    head: tuple = tuple(set_inst(GpReg.RU, index) for index in range(lead))
+    target: int = len(head) + 4 + int(after_load) + ahead - 1
+    addr: int = addr_of(target) + int(high)
+    value: int = STORE_AHEAD_VALUE if (high) else (instruction(Op.SET, GpReg.RF) & 0xFF)
+    words: tuple = head + (
+        set_inst(GpReg.RB, addr >> 8), set_inst(GpReg.RC, addr & 0xFF), set_inst(GpReg.RD, value)
+    ) + ((load_inst(GpReg.RV, GpReg.RB, 0),) if (after_load) else ()) + (
+        store_inst(GpReg.RD, GpReg.RB, 0),
+    ) + tuple(set_inst(GpReg.RU, index) for index in range(ahead - 1)) + (
+        set_inst(GpReg.RE, 0x11), set_inst(GpReg.RF, 0x22), halt_inst()
+    )
+    return block_image({PROGRAM_BASE: words}, vectors = {RESET_VECTOR: PROGRAM_BASE})
+
+
+@mark.parametrize("read_delay, tcem_preset", STORE_AHEAD_SETTINGS,
+                  ids = lambda value: value.name if (isinstance(value, ReadDelay)) else str(value))
+@mark.parametrize("ahead", (1, 2))
+@mark.parametrize("high", (False, True), ids = ("low", "high"))
+@mark.parametrize("after_load", (False, True), ids = ("st", "ld-st"))
+@mark.parametrize("lead", (0, 1))
+def test_a_store_over_the_next_instructions_runs_what_it_stored(
+    spec: SpecDriver, everything: MemMap, read_delay: ReadDelay, tcem_preset: int, ahead: int,
+    high: bool, after_load: bool, lead: int
+) -> None:
+    board: Board = Board(read_delay = read_delay, tcem_preset = tcem_preset)
+    lockstep(TopTarget(round_trip = read_delay.cycles()), spec,
+             store_ahead_image(ahead, high, after_load, lead), everything, extns = DEFAULT_EXTNS,
+             run_options = {"board": board})
 
 
 class ViewChecker(Board):

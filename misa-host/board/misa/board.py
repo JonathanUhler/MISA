@@ -44,6 +44,7 @@ class Board:
     READ_STATES: tuple = (QspiState.WAIT, QspiState.READ_DATA, QspiState.LOOKAHEAD)
     RESET_CYCLES: int = 4
     SETTINGS_HOLD_CYCLES: int = 1
+    UIO_GPIO_BASE: int = 25  # The demoboard wires uio[i] to RP2350 GPIO 25 + i.
 
 
     def __init__(self, tt: object, pmod: bool = False) -> None:
@@ -53,14 +54,17 @@ class Board:
         self.rst_n: int = None
         self.ui_in: int = None
         self.clock_running: bool = True
+        self.clock_hz: int = None
+        self.tcem_preset: int = None
         self.grant_low_steps: int = 0
         self.uio: int = None
         self.sd_drive: int = None
         self.lease: int = None
+        self.uio_lent: int = 0
 
 
     @classmethod
-    def connect(cls, name: str, tt: object = None, pmod: bool = True) -> object:
+    def connect(cls, name: str, tt: object = None, *, pmod: bool = False) -> object:
         from ttboard.mode import RPMode
 
         tt = _demoboard() if (tt is None) else tt
@@ -93,20 +97,41 @@ class Board:
     def boot(self, *,
              device_select: int = ChipSelect.RAM_A,
              read_delay: int = ReadDelay.ONE,
-             tcem_preset: int = TcemPreset.CLK_FREQ_4_5,
-             pause: int = 0) -> None:
+             tcem_preset: int = TcemPreset.CLK_FREQ_5,
+             pause: int = 0,
+             hz: int = CLOCK_HZ) -> None:
+        self._check_clock(hz, tcem_preset)
         self.release_uio()
+        self.set_rst(1)
+        if (self.clock_running):
+            self.wait_until(lambda: not self._holds_bus(), "the design did not let go of the bus")
         self.stop_clock()
         self.set_ui_in(inputs(device_select = device_select, pause = pause))
-        self._enter_reset()
+        self.step()
         self.drive_sd(settings(read_delay = read_delay, tcem_preset = tcem_preset))
         for _ in range(self.RESET_CYCLES):
             self.step()
         self.set_rst(0)
+        self.tcem_preset = tcem_preset
         for _ in range(self.SETTINGS_HOLD_CYCLES):
             self.step()
         self.release_uio()
+        if (self.pmod):
+            self.start_pwm(hz)
         self.set_ui_in(self.ui_in | self.GRANT_BIT)
+
+
+    def _check_clock(self, hz: int, tcem_preset: int) -> None:
+        if (not self.pmod):
+            return
+        if (tcem_preset is None):
+            raise BoardError("boot() the design first, so that the host knows its tCEM preset")
+        minimum: int = TcemPreset.min_clock_hz(tcem_preset)
+        if (hz < minimum):
+            raise BoardError(
+                f"tcem_preset {tcem_preset} needs a clock of at least {minimum} Hz to keep the "
+                f"PSRAM's tCEM, not {hz} Hz"
+            )
 
 
     def _enter_reset(self) -> None:
@@ -119,8 +144,12 @@ class Board:
         rst_n: int = 0 if rst else 1
         if (rst_n != self.rst_n):
             self._check_held_off(rst_n, self.ui_in)
+            if (rst_n and self.clock_running):
+                self._check_clock(self.clock_hz, self.tcem_preset)
             self.tt.reset_project(not rst_n)
             self.rst_n = rst_n
+            if (not rst_n):
+                self.tcem_preset = None  # The design latches its memory settings again in reset
 
 
     def set_ui_in(self, ui_in: int) -> None:
@@ -137,6 +166,13 @@ class Board:
 
     def _held_off(self, rst_n: int, ui_in: int) -> bool:
         return (rst_n == 0) or (self._grant_low(ui_in) and self.grant_low_steps >= SYNC_STAGES)
+
+
+    def _holds_bus(self) -> bool:
+        # Until connect() drives the inputs, the design has only just been loaded onto the FPGA.
+        if (not self.pmod or self.ui_in is None):
+            return False
+        return (self.rst_n != 0 and not self._grant_low(self.ui_in)) or self.is_bus_claimed()
 
 
     def _check_held_off(self, rst_n: int, ui_in: int) -> None:
@@ -163,6 +199,8 @@ class Board:
         if (nibble is None):
             self.release_uio()
             return
+        if (self.uio_lent):
+            raise BoardError("the uio pins are lent out, call release_uio() first")
         enable: bool = self.sd_drive is None
         if (enable):
             self.lease = self._take_lease()
@@ -190,9 +228,25 @@ class Board:
 
 
     def release_uio(self) -> None:
+        for pin in UioPin.values():
+            if ((self.uio_lent >> pin) & 1):
+                # Back from the borrower's function (the PIO) to SIO, as connect() left it.
+                Pin(self.UIO_GPIO_BASE + pin, Pin.IN, Pin.PULL_UP)
+        self.uio_lent = 0
         self._write_uio_oe(0)
         self.sd_drive = None
         self.lease = None
+
+
+    def lend_uio(self, mask: int) -> None:
+        if (not self.pmod):
+            raise BoardError("no Pmod is plugged in, so nothing could use the lent uio pins")
+        if (self.lease is not None):
+            raise BoardError("the host already drives the uio pins, call release_uio() first")
+        if (self._take_lease() != Lease.BUS_RELEASED):
+            raise BoardError("the design is in a read frame, so it still holds the bus")
+        self.lease = Lease.BUS_RELEASED
+        self.uio_lent = mask
 
 
     def _write_uio_oe(self, mask: int) -> None:
@@ -309,6 +363,11 @@ class Board:
     def step(self) -> int:
         if (self.clock_running):
             raise BoardError("the clock is free-running, call stop_pwm() before stepping it")
+        if (self.pmod and not self._held_off(self.rst_n, self.ui_in)):
+            raise BoardError(
+                "the design could open a memory frame, and a stepped clock would hold it open past "
+                "the PSRAM's tCEM, so hold reset or freeze() the design first"
+            )
         if (self.lease == Lease.READ_FRAME and (self.uio & CS_MASK) == CS_MASK):
             self.release_uio()
             raise BoardError("the design ended the read frame, but the host still drove SD")
@@ -348,7 +407,10 @@ class Board:
     def run_ms(self, ms: int, hz: int = CLOCK_HZ) -> None:
         self.start_pwm(hz)
         sleep_ms(ms)
-        self.stop_pwm()
+        if (self._holds_bus()):
+            self.freeze()
+        else:
+            self.stop_pwm()
 
 
     def freeze(self) -> None:
@@ -357,8 +419,8 @@ class Board:
         self.set_ui_in(self.ui_in & ~self.GRANT_BIT)
         self.wait_until(lambda: not self.is_bus_claimed(), "the design did not release the bus")
         self.stop_pwm()
-        for _ in range(SYNC_STAGES):
-            self.step()
+        # The design lets go of the bus only once the low grant has passed its synchronizer.
+        self.grant_low_steps = SYNC_STAGES
 
 
     def unfreeze(self, hz: int = CLOCK_HZ) -> None:
@@ -370,17 +432,24 @@ class Board:
         if (self.lease is not None):
             raise BoardError("the host cannot follow a free-running clock while it drives SD, "
                              "call release_uio() first")
+        if (self.rst_n != 0):
+            self._check_clock(hz, self.tcem_preset)
         self.tt.clock_project_PWM(hz)
         self.clock_running = True
+        self.clock_hz = hz
 
 
     def stop_pwm(self) -> None:
-        self.tt.clock_project_stop()
-        self.tt.reset_system_clock()
         self.stop_clock()
+        self.tt.reset_system_clock()
 
 
     def stop_clock(self) -> None:
+        if (self.clock_running and self._holds_bus()):
+            raise BoardError(
+                "the design may hold the memory bus, and a stopped clock would hold its chip "
+                "select low past the PSRAM's tCEM, so freeze() the design first"
+            )
         self.tt.clock_project_stop()
         self.clk.mode = Pin.OUT
         self.clk(0)

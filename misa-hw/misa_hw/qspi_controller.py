@@ -7,9 +7,17 @@ from amaranth.lib.wiring import Component, In, Out
 from .grammar import AccessKind, in_vector_table
 
 
+# The controller issues only WRITE and FAST_READ
 class QspiCmd(IntEnum, shape = 8):
-    WRITE     = 0x02
-    FAST_READ = 0x0B
+    WRITE          = 0x02
+    READ           = 0x03
+    FAST_READ      = 0x0B
+    ENTER_QUAD     = 0x35
+    QUAD_WRITE     = 0x38
+    RESET_ENABLE   = 0x66
+    RESET          = 0x99
+    READ_ID        = 0x9F
+    FAST_READ_QUAD = 0xEB
 
 
 class ChipSelect(IntEnum, shape = 2):
@@ -69,9 +77,13 @@ CMD_PERIODS: int = 2
 ADDR_PERIODS: int = 6
 BYTE_PERIODS: int = 2
 WAIT_PERIODS: int = 4
+# The APS6404L PSRAM has an undocumented behavior forQPI Fast Read where bursts that starts at an
+# odd address returns each even-addressed byte after the first from two addresses earlier. So a read
+# from an odd address starts at the even address below it, and then discards that byte pass in WAIT.
+SKIP_PERIODS: int = BYTE_PERIODS
 
-MAX_PERIODS: int = max(CMD_PERIODS, ADDR_PERIODS, BYTE_PERIODS, WAIT_PERIODS)
-READ_FRAME_PERIODS: int = CMD_PERIODS + ADDR_PERIODS + WAIT_PERIODS + BYTE_PERIODS
+MAX_PERIODS: int = max(CMD_PERIODS, ADDR_PERIODS, BYTE_PERIODS, WAIT_PERIODS + SKIP_PERIODS)
+READ_FRAME_PERIODS: int = CMD_PERIODS + ADDR_PERIODS + WAIT_PERIODS + SKIP_PERIODS + BYTE_PERIODS
 
 PAGE_BITS: int = 10
 
@@ -79,7 +91,7 @@ PAGE_BITS: int = 10
 # so a preset of P periods holds chip select low for at most tCEM at clocks of at least 2P / tCEM.
 TCEM_NS: int = 8_000
 CLOCKS_PER_SCK: int = 2
-TCEM_PRESETS: tuple = (18, 48, 100, 200)
+TCEM_PRESETS: tuple = (20, 48, 100, 200)
 TCEM_MIN_CLOCKS_HZ: tuple = tuple(
     (periods * CLOCKS_PER_SCK * 1_000_000_000 + TCEM_NS - 1) // TCEM_NS for periods in TCEM_PRESETS
 )
@@ -87,6 +99,8 @@ TCEM_PRESET_BITS: int = 2
 TCEM_MARGIN: int = 4
 
 MAX_READ_DELAY: int = max(delay.cycles() for delay in ReadDelay)
+
+LOOK_BYTES: int = 2
 
 SD_OE_QUAD: int = 0b1111
 SD_OE_NONE: int = 0b0000
@@ -201,9 +215,11 @@ class QspiController(Component):
         self.tcem: Signal = Signal(range(max(self.tcem_presets) + 1))
         self.tcem_cutoff: Signal = Signal(range(max(self.tcem_presets) + 1))
 
-        self.look_valid: Signal = Signal(1)
+        self.look_count: Signal = Signal(range(LOOK_BYTES + 1))
         self.look_addr: Signal = Signal(16)
-        self.look_data: Signal = Signal(8)
+        self.look_head: Signal = Signal(8)
+        self.look_tail: Signal = Signal(8)
+        self.look_clear: Signal = Signal(1)
         self.serve_look: Signal = Signal(1)
 
         self.rx_strobe: Signal = Signal(RxNibble)
@@ -225,26 +241,55 @@ class QspiController(Component):
         self.read_request: Signal = Signal(1)
         self.write_request: Signal = Signal(1)
         self.prefetchable: Signal = Signal(1)
+        self.at_burst_next: Signal = Signal(1)
         self.hit_look: Signal = Signal(1)
+        self.write_hits_look: Signal = Signal(1)
+        self.taking_head: Signal = Signal(1)
         self.hit_burst: Signal = Signal(1)
         self.tcem_ok: Signal = Signal(1)
+        self.pair_room: Signal = Signal(1)
         self.burst_resumable: Signal = Signal(1)
         self.burst_extendable: Signal = Signal(1)
+        self.clearing: Signal = Signal(1)
 
         m.d.comb += [
             self.read_request.eq(self.mem_request & ~self.mem_write_enable),
             self.write_request.eq(self.mem_request & self.mem_write_enable),
             self.prefetchable.eq(self.mem_fetch | in_vector_table(self.mem_addr)),
-            self.hit_look.eq(self.look_valid & (self.look_addr == self.mem_addr)),
+            self.at_burst_next.eq(self.burst_next == self.mem_addr),
+            self.hit_look.eq((self.look_count != 0) & (self.look_addr == self.mem_addr)),
+            self.write_hits_look.eq(
+                self.hit_look
+                | ((self.look_count == LOOK_BYTES) & (self.look_addr + 1 == self.mem_addr))
+            ),
+            self.taking_head.eq(
+                self.serve_look | (self.read_request & self.hit_look & self.bus_granted)
+            ),
             self.tcem_ok.eq(self.tcem < self.tcem_cutoff),
+            self.pair_room.eq(self.tcem + BYTE_PERIODS < self.tcem_cutoff),
 
-            self.burst_resumable.eq(self.burst_open & self.tcem_ok),
-            self.hit_burst.eq(self.burst_resumable & (self.burst_next == self.mem_addr)),
+            # An even byte is read only with room for the odd byte after it, so that a burst
+            # never pauses or closes with an odd byte next.
+            self.burst_resumable.eq(
+                self.burst_open & Mux(self.burst_next[0], self.tcem_ok, self.pair_room)
+            ),
+            self.hit_burst.eq(self.burst_resumable & self.at_burst_next),
 
             self.burst_extendable.eq(
-                self.tcem_ok & (self.burst_next[0:PAGE_BITS] != (1 << PAGE_BITS) - 1)
+                Mux(self.burst_next[0], self.pair_room, self.tcem_ok)
+                & (self.burst_next[0:PAGE_BITS] != (1 << PAGE_BITS) - 1)
+            ),
+
+            # The waiting request will empty the buffer. Data reads leave memory, and so the
+            # buffer, as they are.
+            self.clearing.eq(
+                (self.read_request & ~self.hit_look & ~self.at_burst_next & self.prefetchable)
+                | (self.write_request & self.write_hits_look)
             )
         ]
+
+        with m.If(self.taking_head & ~self.serve_look):
+            m.d.sync += self.serve_look.eq(1)
 
         with m.If(self.mem_ready & self.read_request):
             m.d.sync += self.burst_prefetchable.eq(self.prefetchable)
@@ -271,8 +316,30 @@ class QspiController(Component):
 
     def elaborate_serve(self, m: Module) -> None:
         with m.If(self.serve_look):
-            m.d.comb += [self.mem_read_data.eq(self.look_data), self.mem_ready.eq(1)]
+            m.d.comb += [self.mem_read_data.eq(self.look_head), self.mem_ready.eq(1)]
             m.d.sync += self.serve_look.eq(0)
+
+        pushing: Value = self.delivered == RxNibble.LOW_AHEAD
+        with m.If(self.look_clear):
+            m.d.sync += self.look_count.eq(0)
+        with m.Elif(pushing & self.serve_look):
+            m.d.sync += [
+                self.look_head.eq(Mux(self.look_count == 1, self.shift_in, self.look_tail)),
+                self.look_tail.eq(self.shift_in),
+                self.look_addr.eq(self.look_addr + 1)
+            ]
+        with m.Elif(pushing):
+            m.d.sync += self.look_count.eq(self.look_count + 1)
+            with m.If(self.look_count == 0):
+                m.d.sync += [self.look_head.eq(self.shift_in), self.look_addr.eq(self.burst_next)]
+            with m.Else():
+                m.d.sync += self.look_tail.eq(self.shift_in)
+        with m.Elif(self.serve_look):
+            m.d.sync += [
+                self.look_count.eq(self.look_count - 1),
+                self.look_head.eq(self.look_tail),
+                self.look_addr.eq(self.look_addr + 1)
+            ]
 
 
     def elaborate_receive(self, m: Module) -> None:
@@ -306,14 +373,10 @@ class QspiController(Component):
                 m.d.comb += [self.mem_read_data.eq(self.shift_in), self.mem_ready.eq(1)]
                 m.d.sync += self.burst_next.eq(self.burst_next + 1)
             with m.Case(RxNibble.LOW_AHEAD):
-                served: Value = self.read_request & (self.mem_addr == self.burst_next)
-                m.d.sync += [
-                    self.look_valid.eq(~served),
-                    self.serve_look.eq(served),
-                    self.look_addr.eq(self.burst_next),
-                    self.look_data.eq(self.shift_in),
-                    self.burst_next.eq(self.burst_next + 1)
-                ]
+                with m.If(self.read_request & self.at_burst_next & (self.look_count == 0)
+                          & ~self.serve_look):
+                    m.d.sync += self.serve_look.eq(1)
+                m.d.sync += self.burst_next.eq(self.burst_next + 1)
 
 
     def count_period(self, m: Module) -> Value:
@@ -372,38 +435,48 @@ class QspiController(Component):
         self.goto(m, QspiState.CLOSE)
 
 
+    def start_lookahead(self, m: Module) -> None:
+        m.d.sync += self.count.eq(BYTE_PERIODS)
+        self.goto(m, QspiState.LOOKAHEAD)
+
+
     def elaborate_bus_released(self, m: Module) -> None:
-        m.d.sync += self.look_valid.eq(0)
+        m.d.comb += self.look_clear.eq(1)
         with m.If(self.bus_granted):
             self.goto(m, QspiState.IDLE)
 
 
     def elaborate_idle(self, m: Module) -> None:
-        with m.If(self.serve_look | self.rx_busy):
+        # The head leaves the buffer before the next byte arrives, so the next read may start
+        # while the core takes it
+        room: Value = self.look_count == Mux(self.burst_next[0], LOOK_BYTES, LOOK_BYTES - 1)
+        with m.If(self.rx_busy):
             pass
+        with m.Elif(self.taking_head):
+            with m.If(self.tick & self.bus_granted & self.burst_resumable & self.prefetchable
+                      & room):
+                self.start_lookahead(m)
         with m.Elif(~self.bus_granted):
             with m.If(self.burst_open):
                 self.close_burst(m)
             with m.Else():
                 self.goto(m, QspiState.BUS_RELEASED)
-        with m.Elif(self.read_request & self.hit_look):
-            m.d.sync += [self.look_valid.eq(0), self.serve_look.eq(1)]
         with m.Elif(~self.tick):
             pass
         with m.Elif(self.write_request):
-            m.d.sync += self.look_valid.eq(0)
+            m.d.comb += self.look_clear.eq(self.write_hits_look)
             self.start_frame(m, QspiCmd.WRITE)
         with m.Elif(self.read_request & self.hit_burst):
+            m.d.comb += self.look_clear.eq(1)
             m.d.sync += self.count.eq(BYTE_PERIODS)
             self.goto(m, QspiState.READ_DATA)
         with m.Elif(self.read_request):
-            m.d.sync += self.look_valid.eq(0)
+            m.d.comb += self.look_clear.eq(self.prefetchable)
             self.start_frame(m, QspiCmd.FAST_READ)
-        with m.Elif(self.burst_open & ~(self.tcem_ok & self.burst_prefetchable)):
+        with m.Elif(self.burst_open & ~(self.burst_resumable & self.burst_prefetchable)):
             self.close_burst(m)
-        with m.Elif(self.burst_resumable & ~self.look_valid):
-            m.d.sync += self.count.eq(BYTE_PERIODS)
-            self.goto(m, QspiState.LOOKAHEAD)
+        with m.Elif(self.burst_resumable & (self.look_count == 0)):
+            self.start_lookahead(m)
 
 
     def elaborate_close(self, m: Module) -> None:
@@ -422,12 +495,14 @@ class QspiController(Component):
 
 
     def elaborate_addr(self, m: Module) -> None:
-        with m.If(self.drive_quad(m, Cat(self.mem_addr, C(0, 8)), self.mem_write_data[4:8])):
+        odd_read: Value = ~self.writing & self.mem_addr[0]
+        address: Value = Cat(self.mem_addr[0] & ~odd_read, self.mem_addr[1:], C(0, 8))
+        with m.If(self.drive_quad(m, address, self.mem_write_data[4:8])):
             with m.If(self.writing):
                 m.d.sync += self.count.eq(BYTE_PERIODS)
                 self.goto(m, QspiState.WRITE_DATA)
             with m.Else():
-                m.d.sync += self.count.eq(WAIT_PERIODS)
+                m.d.sync += self.count.eq(WAIT_PERIODS + Mux(odd_read, SKIP_PERIODS, 0))
                 self.goto(m, QspiState.WAIT)
 
 
@@ -448,8 +523,13 @@ class QspiController(Component):
 
 
     def elaborate_lookahead(self, m: Module) -> None:
+        # After an even byte, its partner follows unless the buffer might not hold it or the
+        # waiting request would clear the buffer anyway.
+        partner_room: Value = (self.look_count == 0) | ((self.look_count == 1) & self.taking_head)
         with m.If(self.shift_in_quad(m, RxNibble.LOW_AHEAD)):
-            with m.If(self.burst_extendable):
+            with m.If(~self.burst_next[0] & partner_room & ~self.clearing):
+                m.d.sync += self.count.eq(BYTE_PERIODS)
+            with m.Elif(self.burst_extendable):
                 self.goto(m, QspiState.IDLE)
             with m.Else():
                 self.close_burst(m)

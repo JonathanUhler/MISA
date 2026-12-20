@@ -1,4 +1,4 @@
-from misa.constants import UIO_CS, ChipSelect, TcemPreset
+from misa.constants import UIO_CS, ChipSelect, QspiCmd, TcemPreset
 from misa.uiobus import CS_MASK, UIO_PINS_TO_NIBBLE, SCK_MASK
 
 
@@ -11,13 +11,21 @@ NIBBLE_MASK: int = (1 << NIBBLE_BITS) - 1
 COMMAND_NIBBLES: int = 2
 ADDRESS_NIBBLES: int = 6
 BYTE_NIBBLES: int = 2
-READ_WAITS: dict = {0x0B: 4, 0xEB: 6}
-WRITE_COMMANDS: tuple = (0x02, 0x38)
+READ_WAITS: dict = {QspiCmd.FAST_READ: 4, QspiCmd.FAST_READ_QUAD: 6}
+WRITE_COMMANDS: tuple = (QspiCmd.WRITE, QspiCmd.QUAD_WRITE)
 PAGE_SIZE: int = 1024
 
 
 class PsramError(Exception):
     pass
+
+
+def read_image(path: str, memory: bytearray) -> None:
+    with open(path, "rb") as image:
+        size: int = image.readinto(memory)
+        extra: bytes = image.read(1)
+    if (size != MEMORY_SIZE or extra):
+        raise PsramError(f"{path} is not a {MEMORY_SIZE} byte image")
 
 
 class Phase:
@@ -51,11 +59,7 @@ class PsramModel:
 
 
     def load(self, path: str) -> None:
-        with open(path, "rb") as image:
-            size: int = image.readinto(self.memory)
-            extra: bytes = image.read(1)
-        if (size != MEMORY_SIZE or extra):
-            raise PsramError(f"{path} is not a {MEMORY_SIZE} byte image")
+        read_image(path, self.memory)
 
 
     def close_frame(self) -> None:

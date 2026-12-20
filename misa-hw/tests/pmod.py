@@ -32,6 +32,12 @@ class QpiCommand(IntEnum):
     FAST_READ_QUAD = 0xEB
 
 
+# The frame the controller sends for a read of count bytes from address, which starts at the even
+# address at or below it.
+def read_span(address: int, count: int) -> tuple:
+    return (address & ~1, count + address % 2)
+
+
 class Phase(StrEnum):
     IDLE    = "idle"
     COMMAND = "command"
@@ -64,7 +70,7 @@ class Transaction:
 class QpiDevice:
 
     def __init__(self, name: PmodDevice, contents: bytes, reads: dict, writes: tuple,
-                 writable: bool, page_size: int = None) -> None:
+                 writable: bool, page_size: int = None, even_reads: tuple = ()) -> None:
         if (len(contents) != MEMORY_SIZE):
             raise ValueError(f"{name} holds {len(contents)} bytes, expected {MEMORY_SIZE}")
         self.name: PmodDevice = name
@@ -73,6 +79,7 @@ class QpiDevice:
         self.writes: tuple = tuple(writes)
         self.writable: bool = writable
         self.page_size: int = page_size
+        self.even_reads: tuple = tuple(even_reads)
         self.transactions: list = []
         self.written: int = 0
         self.current: Transaction = None
@@ -90,11 +97,13 @@ class QpiDevice:
     @classmethod
     def psram(cls, name: PmodDevice, contents: bytes) -> "QpiDevice":
         # APS6404L: Fast Read = 4 clocks and Fast Read Quad = 6 clocks. QPI write takes 02h or 38h.
-        # A burst wraps inside its 1 KiB page, which a master must never read into.
+        # A burst wraps inside its 1 KiB page, which a master must never read into. Measured on
+        # the board, not in the datasheet: a Fast Read from an odd address returns each
+        # even-addressed byte after the first from two addresses earlier.
         return cls(name, contents,
                    reads = {QpiCommand.FAST_READ: 4, QpiCommand.FAST_READ_QUAD: 6},
                    writes = (QpiCommand.WRITE, QpiCommand.QUAD_WRITE), writable = True,
-                   page_size = PSRAM_PAGE_SIZE)
+                   page_size = PSRAM_PAGE_SIZE, even_reads = (QpiCommand.FAST_READ,))
 
 
     @classmethod
@@ -200,6 +209,11 @@ class QpiDevice:
         if (address >= MEMORY_SIZE):
             raise PmodError(f"{self.name} was sent address {address:#08x}, outside the 64 KiB "
                             f"window that MISA addresses")
+        if (address % 2) and (self.current.command in self.even_reads):
+            raise PmodError(
+                f"{self.name} was sent read command {self.current.command:#04x} at the odd "
+                f"address {address:#06x}, from which it returns wrong data after the first byte"
+            )
         self.current.address = address
         self.phase = Phase.WRITE if (self.current.write) else Phase.WAIT
 

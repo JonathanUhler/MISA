@@ -7,8 +7,8 @@ from pytest import fixture, mark, raises
 from misa_hw.export import ExportError, board_constants, elaborate_verilog, read_tt_info
 from misa_hw.misa_core import CORE_STATE_CODES, CoreState
 from misa_hw.qspi_controller import (
-    ADDR_PERIODS, BYTE_PERIODS, CMD_PERIODS, QSPI_STATE_CODES, TCEM_PRESETS, WAIT_PERIODS,
-    ChipSelect, QspiState, ReadDelay
+    ADDR_PERIODS, BYTE_PERIODS, CMD_PERIODS, PAGE_BITS, QSPI_STATE_CODES, TCEM_MIN_CLOCKS_HZ,
+    TCEM_NS, TCEM_PRESETS, WAIT_PERIODS, ChipSelect, QspiCmd, QspiState, ReadDelay
 )
 from misa_hw.tt_um_misa import (
     DEVICE_SELECT_DECODE, SETTING_READ_DELAY, SETTING_TCEM_PRESET, SYNC_STAGES, UI_BUS_GRANTED,
@@ -166,16 +166,19 @@ def test_the_board_constants_match_the_hardware_tables(constants: dict) -> None:
     }
     assert constants["CLOCK_HZ"] == BOARD_CLOCK_HZ
     assert constants["SYNC_STAGES"] == SYNC_STAGES
+    assert constants["PAGE_BITS"] == PAGE_BITS
+    assert constants["TCEM_NS"] == TCEM_NS
     assert constants["UIO_SD"] == UIO_SD
     assert constants["UIO_CS"] == UIO_CS
     assert class_members(constants, "QspiDelayPeriods") == {
         "CMD": CMD_PERIODS, "ADDR": ADDR_PERIODS, "WAIT": WAIT_PERIODS, "BYTE": BYTE_PERIODS
     }
     assert class_members(constants, "TcemPreset") == {
-        "CLK_FREQ_4_5": 0, "CLK_FREQ_12": 1, "CLK_FREQ_25": 2, "CLK_FREQ_50": 3,
-        "SCK_PERIODS_18": 0, "SCK_PERIODS_48": 1, "SCK_PERIODS_100": 2, "SCK_PERIODS_200": 3
+        "CLK_FREQ_5": 0, "CLK_FREQ_12": 1, "CLK_FREQ_25": 2, "CLK_FREQ_50": 3,
+        "SCK_PERIODS_20": 0, "SCK_PERIODS_48": 1, "SCK_PERIODS_100": 2, "SCK_PERIODS_200": 3
     }
     assert class_members(constants, "ChipSelect") == {cs.name: cs.value for cs in ChipSelect}
+    assert class_members(constants, "QspiCmd") == {cmd.name: cmd.value for cmd in QspiCmd}
     assert class_members(constants, "ViewField") == {field.name: field.value for field in ViewField}
     for view in DiagView:
         widths: list = [width for _, _, width in constants["VIEW_FIELDS"][view]]
@@ -200,11 +203,15 @@ def test_each_named_class_maps_between_its_values_and_names(constants: dict, nam
 def test_the_lookup_methods_match_the_hardware_tables(constants: dict) -> None:
     from_device_select: object = constants["ChipSelect"].from_device_select
     sck_periods: object = constants["TcemPreset"].sck_periods
+    min_clock_hz: object = constants["TcemPreset"].min_clock_hz
     assert [from_device_select(code) for code in range(len(DEVICE_SELECT_DECODE))] == \
         list(DEVICE_SELECT_DECODE)
     assert [sck_periods(preset) for preset in range(len(TCEM_PRESETS))] == list(TCEM_PRESETS)
+    assert [min_clock_hz(preset) for preset in range(len(TCEM_PRESETS))] == \
+        list(TCEM_MIN_CLOCKS_HZ)
     for lookup, size in ((from_device_select, len(DEVICE_SELECT_DECODE)),
-                         (sck_periods, len(TCEM_PRESETS))):
+                         (sck_periods, len(TCEM_PRESETS)),
+                         (min_clock_hz, len(TCEM_PRESETS))):
         for argument in (-1, size):
             with raises(KeyError):
                 lookup(argument)
