@@ -520,6 +520,10 @@ Faults:
 ### `JAL`
 **Architecture:** Core
 
+The primary opcode for `JAL` has two variants depending on a fifth opcode flag bit. The most
+significant bit of the instruction encoding decides between a `JAL` (which performs absolute jumps
+and links) and `JRI` (which performs relative jumps and does not link).
+
 Usage: `JAL CMP RS1 RS2`
 
 Description: If the comparison type `CMP` is true as determined by the current ALU flags, set
@@ -537,7 +541,7 @@ SVG(wavedrom.render(str({
         {"name": "RS1", "bits": 4},
         {"name": "RS2", "bits": 4},
         {"name": "CMP", "bits": 3},
-        {"name": "Reserved", "bits": 1}
+        {"name": "0", "bits": 1}
     ],
     "config": {"bits": 16}
 })).tostring())
@@ -639,3 +643,46 @@ Faults:
 - "Improper return context" if `CSR` is `RETSC` and the processor is either outside of a system call
   context or inside of an interrupt context, or if `CSR` is `RETIR` and the processor is outside of
   an interrupt context.
+
+### `JRI`
+**Architecture:** Core
+
+The primary opcode for `JRI` has two variants depending on a fifth opcode flag bit. The most
+significant bit of the instruction encoding decides between a `JRI` (which performs relative jumps and does not link) and `JAL` (which performs absolute jumps and links).
+
+Usage: `JRI CMP IMM`
+
+Description: If the comparison type `CMP` is true as determined by the current ALU flags, add the
+8-bit unsigned immediate offset `IMM`, multiplied by 2, to `PC`. Assemblers SHOULD NOT permit the
+use of `JRI` with integer literal offsets, and SHOULD instead require `IMM` to be an assembler
+label, the relative distance to which is calculated.
+
+Encoding:
+```{python}
+#| echo: false
+import wavedrom
+from IPython.display import SVG
+SVG(wavedrom.render(str({
+    "reg": [
+        *[{"name": bit, "bits": 1} for bit in reversed("1110")],
+        {"name": "IMM", "bits": 8},
+        {"name": "CMP", "bits": 3},
+        {"name": "1", "bits": 1}
+    ],
+    "config": {"bits": 16}
+})).tostring())
+```
+
+Meaning:
+```
+If (Check[CMP]) {
+  PC = PC + ((SignExt16 IMM) << 1);
+}
+```
+
+Faults:
+
+- "Address overflow" if the comparison evaluates true and the computed value of `PC` leaves the
+  16-bit address range. A `JRI` whose comparison evaluates false computes no new `PC` and therefore
+  cannot raise this fault. If the fault does occur, the extended status of `CAUSE` MUST set the
+  "execute was attempted" bit (bit 0) and none of the other memory access kind bits.

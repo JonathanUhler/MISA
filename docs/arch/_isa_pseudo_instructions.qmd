@@ -112,6 +112,10 @@ SET RSCRATCH1 (IMM & 0xFF)
 JMP ALWAYS RSCRATCH0 RSCRATCH1
 ```
 
+If `IMM` is within the range of a `JRI` instruction, assemblers SHOULD instead emit the single
+instruction `JRI ALWAYS ((IMM - @) >> 1)`, where `@` is the address of the emitted `JRI`
+instruction. 
+
 ### `INC`
 **Architecture:** Core
 
@@ -154,6 +158,9 @@ SET RSCRATCH0 (IMM >> 0x08)
 SET RSCRATCH1 (IMM & 0xFF)
 JMP CMP RSCRATCH0 RSCRATCH1
 ```
+
+If `IMM` is within the range of a `JRI` instruction, assemblers SHOULD instead emit the single
+instruction `JRI CMP ((IMM - @) >> 1)`, where `@` is the address of the emitted `JRI` instruction. 
 
 ### `MOV`
 **Architecture:** Core
