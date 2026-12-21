@@ -9,8 +9,8 @@ from memory import (
 from programs import (
     FAULT_VECTOR, INTERRUPT_VECTOR, PAGE_SIZE, PROGRAM_BASE, RESET_VECTOR, SYSCALL_VECTOR,
     VECTOR_TABLE_LO, alu_inst, block_image, csr_write_words, halt_inst, jal_inst, jmp_csr_inst,
-    jmp_inst, load_inst, mpu_region, patterned_memory, random_memory, rrc_inst, rsr_inst,
-    set_inst, store_inst, syscall_inst, wsr_inst
+    jmp_inst, jri_inst, jri_to, load_inst, mpu_region, patterned_memory, random_memory, rrc_inst,
+    rsr_inst, set_inst, store_inst, syscall_inst, wsr_inst
 )
 from spec import SpecDriver
 from state import (
@@ -254,7 +254,6 @@ CMP_ENCODINGS: range = range(1 << 3)
 
 HALT_RESERVED: tuple = (0x00, 0x01, 0x40)
 NIBBLE_RESERVED: tuple = (0x0, 0x1, 0x8)
-BIT_RESERVED: tuple = (0, 1)
 
 
 def representative_encodings() -> tuple:
@@ -295,9 +294,10 @@ def representative_encodings() -> tuple:
     for cmp_flag in CMP_ENCODINGS:
         for rs1 in REPRESENTATIVE_REGISTERS:
             for rs2 in REPRESENTATIVE_REGISTERS:
-                for reserved in BIT_RESERVED:
-                    words.add(jal_inst(cmp_flag, rs1, rs2, reserved))
+                words.add(jal_inst(cmp_flag, rs1, rs2))
                 words.add(jmp_inst(cmp_flag, rs1, rs2))
+        for imm in REPRESENTATIVE_IMM8:
+            words.add(jri_inst(cmp_flag, imm))
         for csr in CSR_ENCODINGS:
             for reserved in NIBBLE_RESERVED:
                 words.add(jmp_csr_inst(cmp_flag, csr, reserved))
@@ -328,6 +328,7 @@ PAIR_ADDRESSES: tuple = (
 PAIR_BASES: tuple = (0x0, 0x1, 0xC, 0xE, 0xF)
 PAIR_OFFSETS: tuple = (0x0, 0x1, 0x7, 0x8, 0xF)
 PAIR_IMMEDIATES: tuple = (0x00, 0x01, 0x7F, 0x80, 0xFF)
+PAIR_RELATIVE: tuple = (0x7F, 0x80)
 PAIR_WRITTEN_CSRS: tuple = (CsrReg.FLAGS, CsrReg.SADDR, CsrReg.EXTNS, CsrReg.MPUCF)
 
 
@@ -358,6 +359,7 @@ def first_instructions() -> tuple:
     for cmp_flag in CMP_ENCODINGS:
         words.add(jal_inst(cmp_flag, GpReg.RA, GpReg.RB))
         words.add(jmp_inst(cmp_flag, GpReg.RA, GpReg.RB))
+        words.add(jri_inst(cmp_flag, 1))
 
     words.add(halt_inst(GpReg.RA))
     words.add(syscall_inst(GpReg.RA))
@@ -382,6 +384,8 @@ def second_instructions() -> tuple:
             words.add(jal_inst(cmp_flag, rs1, rs2))
             words.add(jmp_inst(cmp_flag, rs1, rs2))
         words.add(jmp_csr_inst(cmp_flag, CsrReg.RADDR))
+        for imm in PAIR_RELATIVE:
+            words.add(jri_inst(cmp_flag, imm))
 
     for csr in CSR_ENCODINGS:
         words.add(rsr_inst(csr, GpReg.RA, GpReg.RB))
@@ -543,11 +547,12 @@ SAFE_CSR_WRITES: tuple = (CsrReg.RADDR, CsrReg.FLAGS, CsrReg.CAUSE, CsrReg.FAULT
 MAX_STACK_DEPTH: int = 8
 SUBROUTINE_LENGTH: int = 4
 STEP_SLACK: int = 64
+RELATIVE_REACH: int = 25                                       # 127 words / 5, the longest item
 
 BASE_WEIGHTS: dict = {
     "alu": 26, "rotate": 4, "set": 12, "load": 9, "store": 9, "push": 5, "pop": 5,
-    "branch": 6, "csr_read": 5, "csr_write": 5, "call": 4, "syscall": 4, "extns": 3, "mpu": 3,
-    "mask": 3, "unmask": 3
+    "branch": 6, "relative": 6, "csr_read": 5, "csr_write": 5, "call": 4, "syscall": 4,
+    "extns": 3, "mpu": 3, "mask": 3, "unmask": 3
 }
 PLAIN_KINDS: tuple = ("alu", "rotate", "set", "load", "store", "csr_read")
 FAULT_KINDS: tuple = ("illegal", "overflow", "vector", "unmapped", "denied", "readonly",
@@ -717,6 +722,10 @@ class Program:
                 words += list(item.words)
                 continue
             where: int = offsets[item.target] if (item.target < len(self.body)) else end
+            if (item.kind == "relative"):
+                words.append(jri_to((item.words[0] >> 12) & 0b111, PROGRAM_BASE + 2 * len(words),
+                                    PROGRAM_BASE + 2 * where))
+                continue
             words += list(address_words(PROGRAM_BASE + 2 * where)) + list(item.words[2:])
         return tuple(words) + self.epilogue
 
@@ -822,6 +831,9 @@ class _Weighted:
                 self.random.randrange(len(CmpFlag)), GpReg.RSCRATCH0, GpReg.RSCRATCH1
             )
             return Item(kind, address_words(PROGRAM_BASE) + (jump,), target = target)
+        if (kind == "relative"):
+            target: int = self.random.randrange(index + 1, min(index + RELATIVE_REACH, length) + 1)
+            return Item(kind, (jri_inst(self.random.randrange(len(CmpFlag)), 0),), target = target)
         return self.fault(kind)
 
 

@@ -10,11 +10,11 @@ from misa_hw.tt_um_misa import DiagView
 from compare import DivergenceError, check_lengths, format_divergence, lockstep
 from generators import DEFAULT_EXTNS
 from memory import FixedLatency, MemMap, memmap_hole
-from pmod import ALL_LINES, Phase, PmodDevice, QpiDevice, Transaction, read_span
+from pmod import ALL_LINES, PSRAM_PAGE_SIZE, Phase, PmodDevice, QpiDevice, Transaction, read_span
 from programs import (
     INTTEST_PIN_STEP, PROGRAM_BASE, RESET_VECTOR, VECTOR_TABLE_LO, addr_of, alu_inst, block_image,
     bringup_image, cause_kind, cause_status, expect_finish, halt_inst, instruction, jmp_inst,
-    load_inst, set_inst, store_inst
+    jri_to, load_inst, set_inst, store_inst
 )
 from spec import SpecDriver
 from state import MisaState
@@ -54,6 +54,18 @@ STORE_AHEAD_SETTINGS: tuple = tuple(
     (delay, preset) for delay in (ReadDelay.ZERO, ReadDelay.ONE, ReadDelay.THREE) for preset in (1, 3)
 )
 STORE_AHEAD_VALUE: int = 0x5A
+
+PAGE_EDGE: int = PROGRAM_BASE + PSRAM_PAGE_SIZE
+EDGE_HOPS: tuple = (
+    (PAGE_EDGE - 8, CmpFlag.ALWAYS, PAGE_EDGE + 2),
+    (PAGE_EDGE + 2, CmpFlag.ALWAYS, PAGE_EDGE - 4),
+    (PAGE_EDGE - 4, CmpFlag.ALWAYS, PAGE_EDGE - 2),
+    (PAGE_EDGE - 2, CmpFlag.EQUAL, PAGE_EDGE - 0x80),
+    (PAGE_EDGE, CmpFlag.ALWAYS, PAGE_EDGE - 6),
+    (PAGE_EDGE - 6, CmpFlag.ALWAYS, PAGE_EDGE + 6)
+)
+EDGE_PATH: tuple = (PAGE_EDGE - 8, PAGE_EDGE + 2, PAGE_EDGE - 4, PAGE_EDGE - 2, PAGE_EDGE,
+                    PAGE_EDGE - 6, PAGE_EDGE + 6)
 
 STATE_NAMES: dict = {code: state.name for state, code in CORE_STATE_CODES.items()}
 FETCH_LO_CODE: int = CORE_STATE_CODES[CoreState.FETCH_LO]
@@ -144,6 +156,33 @@ def test_every_memory_setting_runs_in_lockstep(spec: SpecDriver, everything: Mem
                             everything, steps = STEP_LIMIT, extns = DEFAULT_EXTNS,
                             run_options = {"board": board})
     expect_finish("synctest", codes["SYNCTEST_SUCCESS"], states, codes)
+
+
+def edge_hop_image() -> bytes:
+    start: tuple = (set_inst(GpReg.RA, EDGE_PATH[0] >> 8), set_inst(GpReg.RB, EDGE_PATH[0] & 0xFF),
+                    jmp_inst(CmpFlag.ALWAYS, GpReg.RA, GpReg.RB))
+    blocks: dict = {PROGRAM_BASE: start}
+    for at, cmp_flag, target in EDGE_HOPS:
+        blocks[at] = (jri_to(cmp_flag, at, target),)
+    return block_image(blocks, vectors = {RESET_VECTOR: PROGRAM_BASE})
+
+
+@mark.parametrize("read_delay, tcem_preset, round_trip", SETTING_RUNS,
+                  ids = lambda value: value.name if (isinstance(value, ReadDelay)) else str(value))
+def test_a_jri_across_a_page_boundary_reopens_the_burst(spec: SpecDriver, everything: MemMap,
+                                                        read_delay: ReadDelay, tcem_preset: int,
+                                                        round_trip: int) -> None:
+    board: Board = Board(read_delay = read_delay, tcem_preset = tcem_preset)
+    states: list = lockstep(TopTarget(round_trip = round_trip), spec, edge_hop_image(), everything,
+                            steps = STEP_LIMIT, extns = DEFAULT_EXTNS,
+                            run_options = {"board": board})
+
+    visited: tuple = tuple(state.pc for state in states[3:-1])
+    assert visited == EDGE_PATH and states[-1].halted, (
+        f"the hops around the page boundary at {PAGE_EDGE:#06x} should visit "
+        f"{[hex(addr) for addr in EDGE_PATH]} and halt, and visited "
+        f"{[hex(addr) for addr in visited]}"
+    )
 
 
 @mark.parametrize("device, code", [

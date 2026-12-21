@@ -236,12 +236,18 @@ class MisaCore(Component):
             self.pc_next.eq(pc_sum[0:16]),
             self.pc_carry.eq(pc_sum[16]),
 
-            self.imm_sext.eq(self.decoder_unit.imm4.as_signed()),
+            self.imm_sext.eq(Mux(
+                self.decoder_unit.is_jri,
+                Cat(C(0, 1), self.decoder_unit.jri_imm).as_signed(),
+                self.decoder_unit.imm4.as_signed()
+            )),
             self.base.eq(Cat(self.gp_reg_file.read_data_b, self.gp_reg_file.read_data_a)),
             self.stack_variant.eq(self.decoder_unit.n2 == GpReg.RSCRATCH1),
 
             eff_sum.eq(
-                Mux(self.stack_variant, self.csr_reg_file.saddr_data, self.base) + self.imm_sext
+                Mux(self.decoder_unit.is_jri, self.pc,
+                    Mux(self.stack_variant, self.csr_reg_file.saddr_data, self.base))
+                + self.imm_sext
             ),
             self.eff_addr.eq(eff_sum[0:16]),
             self.eff_carry.eq(eff_sum[16]),
@@ -765,7 +771,13 @@ class MisaCore(Component):
             self.gp_reg_file.read_gp_reg_b.eq(self.decoder_unit.n2)
         ]
         with m.If(self.cmp_unit.true):
-            with m.If((self.decoder_unit.op == Op.JAL) & self.pc_carry):
+            with m.If(self.decoder_unit.is_jri):
+                with m.If(self.addr_fault_buf):
+                    self.trap(m, FaultKind.ADDR_OVERFLOW, C(OverflowKind.EXECUTE, 8))
+                with m.Else():
+                    m.d.sync += self.pc.eq(self.addr_buf)
+                    m.next = CoreState.FETCH_LO
+            with m.Elif((self.decoder_unit.op == Op.JAL) & self.pc_carry):
                 self.trap(m, FaultKind.ADDR_OVERFLOW, C(OverflowKind.LINK, 8))
             with m.Else():
                 with m.If(self.decoder_unit.op == Op.JAL):

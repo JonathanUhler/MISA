@@ -233,14 +233,17 @@ def test_representative_encodings_reach_every_cell() -> None:
     assert fields(Op.HALT, 15, 0b1) == {0, 1}, "both HALT and SYSCALL appear"
     assert fields(Op.HALT, 8, 0x7F) == set(HALT_RESERVED), "HALT sweeps its reserved field"
     assert fields(Op.RRC, 12, 0xF) == set(NIBBLE_RESERVED), "RRC sweeps its reserved field"
-    assert fields(Op.JAL, 15, 0b1) == {0, 1}, "a JAL with its reserved bit set appears"
+    assert fields(Op.JAL, 15, 0b1) == {0, 1}, "both JAL and JRI appear"
+    assert fields(Op.JAL, 4, 0xFF, top = 1) >= {0x00, 0x7F, 0x80, 0xFF}, \
+        "JRI covers a jump to itself, both offset signs and both extremes"
 
     for op in (Op.RSR, Op.WSR):
         assert fields(op, 12, 0xF) == set(range(16)), f"{Op(op).name} names every CSR encoding"
     assert fields(Op.JMP, 4, 0xF, top = 1) == set(range(16)), "JMP names every CSR encoding"
     assert fields(Op.JMP, 12, 0b111, top = 0) == set(range(8))
     assert fields(Op.JMP, 12, 0b111, top = 1) == set(range(8))
-    assert fields(Op.JAL, 12, 0b111) == set(range(8)), "every comparison appears"
+    assert fields(Op.JAL, 12, 0b111, top = 0) == set(range(8)), "every comparison appears"
+    assert fields(Op.JAL, 12, 0b111, top = 1) == set(range(8))
 
     for op in (Op.LD, Op.ST):
         bases: set = fields(op, 8, 0xF)

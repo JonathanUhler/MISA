@@ -12,18 +12,18 @@ from compare import (
     Directed, EVERYTHING, expect_fault, expect_no_fault, handler_index, state_at
 )
 from generators import (
-    DEFAULT_EXTNS, HANDLER_BASE, ILLEGAL_WORD, INTERRUPT_BASE, RETI_WORD, RETS_WORD, SYSCALL_BASE,
-    USER_MODE, USER_MODE_WORDS, USER_PAGE_REGION, directed_image
+    DEFAULT_EXTNS, HANDLER_BASE, ILLEGAL_WORD, INTERRUPT_BASE, INTERRUPTS_ENABLED, RETI_WORD,
+    RETS_WORD, SYSCALL_BASE, USER_MODE, USER_MODE_WORDS, USER_PAGE_REGION, directed_image
 )
 from memory import (
     CAPS_READ, CAPS_RWX, CAPS_WRITE, MEMORY_SIZE, MemMap, memmap_hole, memmap_with
 )
 from programs import (
-    FAULT_VECTOR, PAGE_SIZE, PROGRAM_BASE, RESET_VECTOR, SYSCALL_VECTOR,
+    FAULT_VECTOR, JRI_MAX_IMM, JRI_MIN_IMM, PAGE_SIZE, PROGRAM_BASE, RESET_VECTOR, SYSCALL_VECTOR,
     VECTOR_TABLE_LO, addr_of, alu_inst, cause_reserved, cause_reason, cause_status,
     cause_type, cause_word, csr_write_words, flags_word, halt_inst, jal_inst, jmp_csr_inst,
-    jmp_inst, load_inst, mpu_pages, mpu_region, rrc_inst, rsr_inst, set_inst, store_inst,
-    syscall_inst, wsr_inst
+    jmp_inst, jri_inst, jri_to, load_inst, mpu_pages, mpu_region, rrc_inst, rsr_inst, set_inst,
+    store_inst, syscall_inst, wsr_inst
 )
 from state import (
     CSR_WRITE_MASKS, MisaState, RESERVED_CSRS, USER_READABLE_CSRS, USER_WRITABLE_CSRS,
@@ -35,7 +35,7 @@ pytestmark: MarkDecorator = mark.subset
 
 CATALOGUE: dict = {
     "DEC": 10, "ALU": 8, "MEM": 13, "FLT": 14, "VEC": 8,
-    "CSR": 7, "SC": 11, "INT": 11, "PRV": 15, "DHW": 5, "RST": 5, "CX": 32
+    "CSR": 7, "JRI": 7, "SC": 11, "INT": 11, "PRV": 15, "DHW": 5, "RST": 5, "CX": 32
 }
 
 CATALOGUE_MODULES: tuple = ("test_directed", "test_interrupts")
@@ -116,12 +116,14 @@ def test_dec_02_a_nonzero_rrc_reserved_field_is_illegal(directed: Directed,
     expect_fault(states, FaultKind.ILLEGAL)
 
 
-def test_dec_03_a_jal_with_the_target_bit_set_is_illegal(directed: Directed) -> None:
-    word: int = jal_inst(CmpFlag.ALWAYS, GpReg.RA, GpReg.RB, reserved = 1)
-    assert word & (1 << 15), "the case is a JAL whose bit 15 is set"
+def test_dec_03_the_jal_opcode_with_bit_15_set_is_a_jri(directed: Directed) -> None:
+    word: int = jri_inst(CmpFlag.ALWAYS, 2)
+    assert ((word & 0xF) == Op.JAL) and (word & (1 << 15)), \
+        "the case is the JAL opcode with bit 15 set"
 
     states: list = directed.run(directed_image((word,)))
-    expect_fault(states, FaultKind.ILLEGAL)
+    final: MisaState = expect_no_fault(states)
+    assert final.halted and final.pc == addr_of(2), "the JRI jumped over the word after it"
 
 
 @mark.parametrize("reserved", RESERVED_NIBBLES, ids = hex)
@@ -149,10 +151,11 @@ def test_dec_05_a_reserved_special_register_encoding_is_illegal(directed: Direct
 RESERVED_CMP: int = 0b111
 
 
-@mark.parametrize("named", ["jal", "jmp", "jmp_csr"])
+@mark.parametrize("named", ["jal", "jri", "jmp", "jmp_csr"])
 def test_dec_06_the_reserved_comparison_is_illegal(directed: Directed, named: str) -> None:
     word: int = {
         "jal": jal_inst(RESERVED_CMP, GpReg.RA, GpReg.RB),
+        "jri": jri_inst(RESERVED_CMP, 1),
         "jmp": jmp_inst(RESERVED_CMP, GpReg.RA, GpReg.RB),
         "jmp_csr": jmp_csr_inst(RESERVED_CMP, CsrReg.SADDR)
     }[named]
@@ -1177,6 +1180,146 @@ def test_csr_07_a_link_which_would_leave_the_address_range_overflows(
                                     at = RESET_VECTOR)
 
     assert entry.csrs["raddr"] == 0x0000, "the overflowing link must not be written"
+
+
+JRI_SITE: int = SECOND_BASE + 0x80
+JRI_LOW_SITE: int = 0x00FE
+JRI_HIGH_SITE: int = 0xFF02
+JRI_TOP_SITE: int = 0xFEF6
+JRI_FAULT_CAUSE: int = 0x0102
+
+
+def after(states: list, at: int) -> MisaState:
+    for index, state in enumerate(states[:-1]):
+        if (state.pc == at):
+            return states[index + 1]
+    raise AssertionError(f"no state of the run executed the instruction at {at:#06x}")
+
+
+def jri_run(directed: Directed, at: int, word: int, steps: int, **seeded: object) -> list:
+    image: bytes = directed_image((halt_inst(),), blocks = {at: (word,)})
+    return directed.resume(directed.seed(image, pc = at, **seeded), image, steps = steps)
+
+
+@mark.parametrize("cmp_flag", tuple(CmpFlag), ids = lambda flag: flag.name.lower())
+def test_jri_01_every_comparison_is_both_taken_and_not_taken(directed: Directed,
+                                                              cmp_flag: CmpFlag) -> None:
+    words: tuple = ()
+    sites: list = []
+    for flags in range(ALL_FLAGS + 1):
+        words += csr_write_words(CsrReg.FLAGS, flags)
+        sites.append(addr_of(len(words)))
+        words += (jri_inst(cmp_flag, 2), set_inst(GpReg.RA, flags))
+    states: list = directed.run(directed_image(words + (halt_inst(),)))
+    expect_no_fault(states)
+
+    landed: list = [after(states, at).pc - at for at in sites]
+    assert set(landed) <= {2, 4}, "a JRI either falls through or lands two words on"
+    if (cmp_flag == CmpFlag.ALWAYS):
+        assert set(landed) == {4}, "ALWAYS is taken under every value of FLAGS"
+    else:
+        assert set(landed) == {2, 4}, \
+            f"{cmp_flag.name} is taken under some values of FLAGS and not under others"
+
+
+JRI_OFFSETS: tuple = (
+    (JRI_MIN_IMM, "min"), (-1, "back-one"), (0, "self"), (1, "next"), (JRI_MAX_IMM, "max")
+)
+
+
+@mark.parametrize("imm, name", JRI_OFFSETS, ids = label)
+def test_jri_02_the_offset_is_a_sign_extended_word_count(directed: Directed, imm: int,
+                                                          name: str) -> None:
+    states: list = jri_run(directed, JRI_SITE, jri_inst(CmpFlag.ALWAYS, imm), steps = 4)
+    expect_no_fault(states)
+
+    target: int = JRI_SITE + 2 * imm
+    assert states[1].pc == target, \
+        f"an offset of {imm} lands {2 * imm} bytes from the JRI, at {target:#06x}"
+    if (imm == 0):
+        assert {state.pc for state in states} == {JRI_SITE}, "a jump to itself never leaves"
+        assert not states[-1].halted
+    else:
+        assert states[-1].halted and states[-1].pc == target
+
+
+JRI_REACH: tuple = (
+    (JRI_LOW_SITE, JRI_MIN_IMM, True, "below-zero"),
+    (JRI_LOW_SITE, JRI_MIN_IMM + 1, False, "zero"),
+    (JRI_HIGH_SITE, JRI_MAX_IMM, True, "past-the-top"),
+    (JRI_TOP_SITE, JRI_MAX_IMM, False, "top")
+)
+
+
+@mark.parametrize("at, imm, faults, name", JRI_REACH, ids = label)
+def test_jri_03_a_taken_jri_faults_exactly_when_its_target_leaves_the_address_range(
+        directed: Directed, at: int, imm: int, faults: bool, name: str) -> None:
+    states: list = jri_run(directed, at, jri_inst(CmpFlag.ALWAYS, imm), steps = 2)
+    if (not faults):
+        final: MisaState = expect_no_fault(states)
+        assert final.halted and final.pc == (at + 2 * imm) & 0xFFFF
+        return
+
+    entry: MisaState = expect_fault(states, FaultKind.ADDR_OVERFLOW, OverflowKind.EXECUTE,
+                                    at = at)
+    assert entry.masked_csr("cause") == JRI_FAULT_CAUSE, \
+        "Address overflow, with only the execute was attempted bit of the access kinds set"
+
+
+@mark.parametrize("at, imm, name", [
+    (JRI_LOW_SITE, JRI_MIN_IMM, "below-zero"), (JRI_HIGH_SITE, JRI_MAX_IMM, "past-the-top")
+], ids = label)
+def test_jri_04_a_jri_which_is_not_taken_cannot_fault(directed: Directed, at: int, imm: int,
+                                                       name: str) -> None:
+    states: list = jri_run(directed, at, jri_inst(CmpFlag.EQUAL, imm), steps = 2)
+    final: MisaState = expect_no_fault(states)
+    assert final.halted and final.pc == at + 2, \
+        "FLAGS is zero, so the EQUAL branch falls through to the next instruction"
+
+
+JRI_LIVE_SCRATCH: tuple = (0xAA, 0xBB)
+
+
+def test_jri_05_a_jri_links_nothing_and_leaves_rscratch_and_flags_alone(
+        directed: Directed) -> None:
+    states: list = jri_run(
+        directed, JRI_SITE, jri_inst(CmpFlag.ALWAYS, JRI_MAX_IMM), steps = 2,
+        csrs = {"raddr": STALE_LINK, "flags": ALL_FLAGS},
+        regs = {GpReg.RSCRATCH0: JRI_LIVE_SCRATCH[0], GpReg.RSCRATCH1: JRI_LIVE_SCRATCH[1]}
+    )
+    landed: MisaState = states[1]
+
+    assert landed.pc == JRI_SITE + 2 * JRI_MAX_IMM
+    assert landed.csrs["raddr"] == STALE_LINK, "a JRI does not link"
+    assert landed.masked_csr("flags") == ALL_FLAGS
+    assert landed.gp_regs == states[0].gp_regs, \
+        "unlike the JMPI it replaces, a JRI does not use RSCRATCH0 and RSCRATCH1"
+
+
+def test_jri_06_a_target_the_mpu_refuses_to_execute_faults_at_the_target(
+        directed: Directed) -> None:
+    at: int = addr_of(len(USER_MODE_WORDS))
+    target: int = at + 2 * JRI_MAX_IMM
+    assert target >> 8 != PROGRAM_PAGE, "the target is outside the one page User Mode may run"
+
+    words: tuple = USER_MODE_WORDS + (jri_to(CmpFlag.ALWAYS, at, target),)
+    states: list = directed.run(directed_image(words))
+    expect_fault(states, FaultKind.PRIV_ACCESS, AccessKind.EXECUTE, at = target)
+
+
+def test_jri_07_a_jump_to_itself_still_takes_an_interrupt(directed: Directed) -> None:
+    words: tuple = csr_write_words(CsrReg.CNTXT, INTERRUPTS_ENABLED) + (
+        jri_inst(CmpFlag.ALWAYS, 0),
+    )
+    image: bytes = directed_image(words, blocks = {INTERRUPT_BASE: (halt_inst(),)})
+    states: list = directed.run(image, steps = len(words) + 8, interrupts = (len(words) + 4,))
+
+    entry: int = handler_index(states, INTERRUPT_BASE)
+    assert {state.pc for state in states[len(words) - 1:entry]} == {addr_of(len(words) - 1)}, \
+        "the JRI ran in place until the interrupt"
+    assert states[entry].csrs["retir"] == addr_of(len(words) - 1), \
+        "the interrupt preempted the JRI at its own boundary"
+    assert states[-1].halted
 
 
 SYSCALL_CODE: int = 0x42

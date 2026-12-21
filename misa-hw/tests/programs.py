@@ -40,6 +40,10 @@ PAGE_SIZE: int = 0x0100
 
 SYSCALL_BIT: int = 1 << 15
 JMP_CSR_BIT: int = 1 << 15
+JRI_BIT: int = 1 << 15
+
+JRI_MIN_IMM: int = -0x80
+JRI_MAX_IMM: int = 0x7F
 
 
 def instruction(op: int, n1: int = 0, high: int = 0) -> int:
@@ -93,8 +97,19 @@ def wsr_inst(csr: int, rs1: int, rs2: int) -> int:
     return nibbles(Op.WSR, rs1, rs2, csr)
 
 
-def jal_inst(cmp_flag: int, rs1: int, rs2: int, reserved: int = 0) -> int:
-    return nibbles(Op.JAL, rs1, rs2, (cmp_flag & 0b111) | ((reserved & 1) << 3))
+def jal_inst(cmp_flag: int, rs1: int, rs2: int) -> int:
+    return nibbles(Op.JAL, rs1, rs2, cmp_flag & 0b111)
+
+
+def jri_inst(cmp_flag: int, imm: int) -> int:
+    return nibbles(Op.JAL, imm, imm >> 4, cmp_flag & 0b111) | JRI_BIT
+
+
+def jri_to(cmp_flag: int, at: int, target: int) -> int:
+    distance: int = target - at
+    if (distance % 2) or not (2 * JRI_MIN_IMM <= distance <= 2 * JRI_MAX_IMM):
+        raise ValueError(f"a JRI at {at:#06x} cannot reach {target:#06x}")
+    return jri_inst(cmp_flag, distance // 2)
 
 
 def jmp_inst(cmp_flag: int, rs1: int, rs2: int) -> int:

@@ -12,9 +12,9 @@ from generators import (
 )
 from memory import MEMORY_SIZE, MemMap
 from programs import (
-    PROGRAM_BASE, RESET_VECTOR, VECTOR_TABLE_LO, addr_of, alu_inst, block_image, cause_kind,
-    csr_write_words, halt_inst, jal_inst, jmp_csr_inst, jmp_inst, load_inst, rrc_inst, rsr_inst,
-    set_inst, store_inst, syscall_inst, wsr_inst
+    JRI_MIN_IMM, PROGRAM_BASE, RESET_VECTOR, VECTOR_TABLE_LO, addr_of, alu_inst, block_image,
+    cause_kind, csr_write_words, halt_inst, jal_inst, jmp_csr_inst, jmp_inst, jri_inst, load_inst,
+    rrc_inst, rsr_inst, set_inst, store_inst, syscall_inst, wsr_inst
 )
 from state import MisaState
 from target import Board, RunResult, TopTarget, pin_for_step
@@ -27,6 +27,7 @@ COLUMN_WIDTH: int = 7
 
 TRIGGER_ADDR: int = PROGRAM_BASE + 0x80
 TOP_WORD: int = MEMORY_SIZE - 1
+LOW_WORD: int = 0x0010
 
 SADDR_WORDS: tuple = csr_write_words(CsrReg.SADDR, DATA_ADDR)
 
@@ -62,7 +63,9 @@ STREAMS: tuple = (
     Stream("JMP-T", jmp_inst(CmpFlag.ALWAYS, GpReg.RU, GpReg.RV), loop = True),
     Stream("JMP-N", jmp_inst(CmpFlag.EQUAL, GpReg.RU, GpReg.RV)),
     Stream("JAL-T", jal_inst(CmpFlag.ALWAYS, GpReg.RU, GpReg.RV), loop = True),
-    Stream("JAL-N", jal_inst(CmpFlag.EQUAL, GpReg.RU, GpReg.RV))
+    Stream("JAL-N", jal_inst(CmpFlag.EQUAL, GpReg.RU, GpReg.RV)),
+    Stream("JRI-T", jri_inst(CmpFlag.ALWAYS, 0), loop = True),
+    Stream("JRI-N", jri_inst(CmpFlag.EQUAL, 0))
 )
 
 
@@ -88,6 +91,8 @@ TRAPS: tuple = (
     Trap("PRIV-IN", HANDLER_BASE, FaultKind.PRIV_INSTRUCTION, halt_inst(), USER_MODE_WORDS),
     Trap("ADDR-OV", HANDLER_BASE, FaultKind.ADDR_OVERFLOW, load_inst(GpReg.RD, GpReg.RB, 1),
          pair_words(GpReg.RB, TOP_WORD)),
+    Trap("JRI-OV", HANDLER_BASE, FaultKind.ADDR_OVERFLOW, jri_inst(CmpFlag.ALWAYS, JRI_MIN_IMM),
+         target = LOW_WORD),
     Trap("PC-OV", HANDLER_BASE, FaultKind.PC_OVERFLOW, target = TOP_WORD),
     Trap("PRIV-AC", HANDLER_BASE, FaultKind.PRIV_ACCESS, load_inst(GpReg.RD, GpReg.RB, 0),
          pair_words(GpReg.RB, DATA_ADDR) + USER_MODE_WORDS),
