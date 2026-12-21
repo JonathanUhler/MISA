@@ -542,7 +542,7 @@ theorem State.deserialize_wf (content : String) (q : State)
 theorem State.decodeAndExecute_wf (q : State) (h : q.WF) : (decodeAndExecute q).WF := by
   simp only [decodeAndExecute, executeHalt, executeSyscall, executeAdd, executeAdc, executeSub,
              executeSbb, executeAnd, executeOr, executeXor, executeRrc, executeSet, executeLd,
-             executeSt, executeRsr, executeWsr, executeJal, executeJmp, executeJmpCsr]
+             executeSt, executeRsr, executeWsr, executeJal, executeJri, executeJmp, executeJmpCsr]
   repeat (any_goals split)
   all_goals
     first

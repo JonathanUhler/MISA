@@ -332,6 +332,17 @@ theorem next_advances (q : State) (h : q.pc < 0xFFFE#16) :
   next => exact And.intro rfl rfl
 
 
+-- Below the end of the address space the program counter increment changes nothing but the program
+-- counter
+theorem next_of_lt (q : State) (h : q.pc < 0xFFFE#16) :
+    State.next q = { q with pc := q.pc + 2 } := by
+  have hn : Not ((q.pc + 2) < q.pc) := by bv_decide
+  simp only [State.next]
+  split
+  next hc => exact absurd hc hn
+  next => rfl
+
+
 -- A sequential increment past the end of the address space raises a PC overflow
 theorem next_overflows (q : State) (h : 0xFFFE#16 <= q.pc) :
     State.next q = q.fault CsrCause.pcOverflow := by
@@ -498,6 +509,155 @@ theorem effAddr_eq_none (base : AddrWord) (imm : HalfWord) :
   split
   next hc => simpa using hc
   next hc => simpa using hc
+
+
+-- A relative jump offset ranges from -128 to 127
+set_option maxRecDepth 4096 in
+theorem dataWord_toInt_range (imm : DataWord) : -128 <= imm.toInt /\ imm.toInt <= 127 :=
+  of_decide_eq_true (forall_dataWord
+    (fun m => decide (-128 <= m.toInt /\ m.toInt <= 127)) (by decide) imm)
+
+
+-- Sign extending a relative jump offset to seventeen bits and doubling it adds the modulus when the
+-- offset is negative
+set_option maxRecDepth 4096 in
+theorem dataWord_relOffset_toNat (imm : DataWord) :
+    (((imm.signExtend 17) <<< 1).toNat : Int)
+      = 2 * imm.toInt + (if imm.toInt < 0 then 131072 else 0) :=
+  of_decide_eq_true (forall_dataWord
+    (fun m => decide ((((m.signExtend 17) <<< 1).toNat : Int)
+      = 2 * m.toInt + (if m.toInt < 0 then 131072 else 0))) (by decide) imm)
+
+
+-- The seventeen bit sum behind a relative jump target is the integer sum of the program counter
+-- and twice the sign extended offset, wrapped only when that sum is negative
+theorem relAddr_wide (pc : AddrWord) (imm : DataWord) :
+    (((pc.setWidth 17) + ((imm.signExtend 17) <<< 1)).toNat : Int)
+      = (pc.toNat : Int) + 2 * imm.toInt
+        + (if (pc.toNat : Int) + 2 * imm.toInt < 0 then 131072 else 0) := by
+  have hb : pc.toNat < 65536 := pc.isLt
+  have hi := dataWord_toInt_range imm
+  have hs := dataWord_relOffset_toNat imm
+  simp only [BitVec.toNat_add, BitVec.toNat_setWidth]
+  by_cases hi0 : imm.toInt < 0
+  all_goals simp only [hi0, ite_true, ite_false] at hs
+  all_goals by_cases hneg : (pc.toNat : Int) + 2 * imm.toInt < 0
+  all_goals simp only [hneg, ite_true, ite_false]
+  all_goals omega
+
+
+-- The carry out of a relative jump target computation is exactly the integer sum leaving the
+-- address range, which is why the computation never wraps
+theorem relAddr_carry (pc : AddrWord) (imm : DataWord) :
+    ((pc.setWidth 17) + ((imm.signExtend 17) <<< 1)).getLsbD 16
+      = decide ((pc.toNat : Int) + 2 * imm.toInt < 0
+                \/ 65535 < (pc.toNat : Int) + 2 * imm.toInt) := by
+  have hb : pc.toNat < 65536 := pc.isLt
+  have hi := dataWord_toInt_range imm
+  have hw := relAddr_wide pc imm
+  rw [bit16_eq_ge]
+  simp only [decide_eq_decide]
+  by_cases hneg : (pc.toNat : Int) + 2 * imm.toInt < 0
+  all_goals simp only [hneg, ite_true, ite_false] at hw
+  all_goals omega
+
+
+-- A relative jump target is computed exactly when the program counter plus twice the sign extended
+-- offset stays within the sixteen bit address range, and then it is that sum
+theorem relAddr_eq_some (pc : AddrWord) (imm : DataWord) (t : AddrWord) :
+    relAddr pc imm = some t
+      <-> (0 <= (pc.toNat : Int) + 2 * imm.toInt
+           /\ (pc.toNat : Int) + 2 * imm.toInt <= 65535
+           /\ (t.toNat : Int) = (pc.toNat : Int) + 2 * imm.toInt) := by
+  have hb : pc.toNat < 65536 := pc.isLt
+  have ht : t.toNat < 65536 := t.isLt
+  have hi := dataWord_toInt_range imm
+  have hw := relAddr_wide pc imm
+  simp only [relAddr, relAddr_carry]
+  split
+  next hc =>
+    have hc' : (pc.toNat : Int) + 2 * imm.toInt < 0
+        \/ 65535 < (pc.toNat : Int) + 2 * imm.toInt := by
+      simpa using hc
+    simp <;> omega
+  next hc =>
+    have hc' : Not ((pc.toNat : Int) + 2 * imm.toInt < 0
+        \/ 65535 < (pc.toNat : Int) + 2 * imm.toInt) := by simpa using hc
+    have hneg : Not ((pc.toNat : Int) + 2 * imm.toInt < 0) := by omega
+    simp only [hneg, ite_false] at hw
+    simp only [Option.some.injEq]
+    constructor
+    next =>
+      intro heq
+      have ht' := congrArg BitVec.toNat heq
+      simp only [BitVec.toNat_setWidth] at ht'
+      omega
+    next =>
+      intro hr
+      apply BitVec.eq_of_toNat_eq
+      simp only [BitVec.toNat_setWidth]
+      omega
+
+
+-- A relative jump target computation fails exactly when the program counter plus twice the sign
+-- extended offset would leave the sixteen bit address range, so it never wraps
+theorem relAddr_eq_none (pc : AddrWord) (imm : DataWord) :
+    relAddr pc imm = none
+      <-> ((pc.toNat : Int) + 2 * imm.toInt < 0 \/ 65535 < (pc.toNat : Int) + 2 * imm.toInt) := by
+  simp only [relAddr, relAddr_carry]
+  split
+  next hc => simpa using hc
+  next hc => simpa using hc
+
+
+-- A zero offset names the JRI itself, which is the while (1) {} idiom
+theorem relAddr_zero (pc : AddrWord) : relAddr pc 0#8 = some pc := by
+  simp only [relAddr]
+  split
+  next hc => exact absurd hc (by bv_decide)
+  next => congr 1; bv_decide
+
+
+-- A JRI whose comparison is false only advances the program counter, so it cannot raise an address
+-- overflow whatever its offset
+theorem jri_untaken (q : State) (imm : DataWord) (cmp : CmpFlag) (h : q.check cmp = false) :
+    executeJri q imm cmp = q.next := by
+  simp [executeJri, h]
+
+
+-- A taken JRI whose target stays in the address range branches there and records no cause
+theorem jri_taken_in_range (q : State) (imm : DataWord) (cmp : CmpFlag) (t : AddrWord)
+    (h : q.check cmp = true) (ht : relAddr q.pc imm = some t) :
+    (executeJri q imm cmp).pc = t
+      /\ (executeJri q imm cmp).special CsrReg.cause = q.special CsrReg.cause := by
+  simp [executeJri, h, ht, State.special]
+
+
+-- A taken JRI whose target leaves the address range raises an address overflow. Its extended
+-- status sets the execute bit and no other, and FAULT records the address of the JRI.
+theorem jri_taken_out_of_range (q : State) (imm : DataWord) (cmp : CmpFlag)
+    (h : q.check cmp = true) (ht : relAddr q.pc imm = none) (hv : q.faultVectorReadable) :
+    executeJri q imm cmp
+        = q.fault (CsrCause.addressOverflow (OverflowKind.access AccessKind.execute))
+      /\ (executeJri q imm cmp).special CsrReg.cause = 0x0102#16
+      /\ (executeJri q imm cmp).special CsrReg.fault = q.pc := by
+  have he : executeJri q imm cmp
+      = q.fault (CsrCause.addressOverflow (OverflowKind.access AccessKind.execute)) := by
+    simp [executeJri, h, ht]
+  refine And.intro he (And.intro ?_ ?_)
+  next =>
+    rw [he, fault_sets_cause _ _ hv]
+    decide
+  next =>
+    rw [he]
+    exact fault_records_pc _ _ hv
+
+
+-- A taken JRI with a zero offset stays on itself, and records no cause
+theorem jri_zero_taken_stays (q : State) (cmp : CmpFlag) (h : q.check cmp = true) :
+    (executeJri q 0#8 cmp).pc = q.pc
+      /\ (executeJri q 0#8 cmp).special CsrReg.cause = q.special CsrReg.cause :=
+  jri_taken_in_range q 0#8 cmp q.pc h (relAddr_zero q.pc)
 
 
 -- An address lies outside the reset vector table exactly when it is below the base of the table,
@@ -745,6 +905,18 @@ theorem jal_preserves_flags (q : State) (rs1 : GpReg) (rs2 : GpReg) (cmp : CmpFl
     split
     next => exact (fault_frame q _).2.2.2.2.2.1
     next => simp [State.writeSpecial, State.special, State.setCsr, CsrReg.enc]
+  next => exact State.next_flags q
+
+
+-- A JRI leaves FLAGS unchanged
+theorem jri_preserves_flags (q : State) (imm : DataWord) (cmp : CmpFlag) :
+    (executeJri q imm cmp).special CsrReg.flags = q.special CsrReg.flags := by
+  simp only [executeJri]
+  split
+  next =>
+    split
+    next => exact (fault_frame q _).2.2.2.2.2.1
+    next => rfl
   next => exact State.next_flags q
 
 

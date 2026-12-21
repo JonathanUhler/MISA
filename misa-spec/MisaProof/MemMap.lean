@@ -78,7 +78,7 @@ theorem decodeAndExecute_caps (q : State) : (decodeAndExecute q).caps = q.caps :
     cases inst <;>
       simp only [executeHalt, executeSyscall, executeAdd, executeAdc, executeSub, executeSbb,
                  executeAnd, executeOr, executeXor, executeRrc, executeSet, executeLd, executeSt,
-                 executeRsr, executeWsr, executeJal, executeJmp, executeJmpCsr] <;>
+                 executeRsr, executeWsr, executeJal, executeJri, executeJmp, executeJmpCsr] <;>
       repeat (any_goals split)
     all_goals simp only [State.next_caps, State.fault_caps, State.faultAt_caps,
                          State.writeReg_caps, State.writeSpecial_caps, State.writeFlags_caps,

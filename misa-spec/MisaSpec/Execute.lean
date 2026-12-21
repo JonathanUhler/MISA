@@ -31,6 +31,11 @@ def effAddr (base : AddrWord) (imm : HalfWord) : Option AddrWord :=
   if wide.getLsbD 16 then none else some (wide.setWidth 16)
 
 
+def relAddr (pc : AddrWord) (imm : DataWord) : Option AddrWord :=
+  let wide : BitVec 17 := pc.setWidth 17 + (imm.signExtend 17 <<< 1)
+  if wide.getLsbD 16 then none else some (wide.setWidth 16)
+
+
 def executeHalt (q : State) (rs : GpReg) : State :=
   if q.userMode then
     q.fault CsrCause.privilegedInstruction
@@ -178,6 +183,15 @@ def executeJal (q : State) (rs1 : GpReg) (rs2 : GpReg) (cmp : CmpFlag) : State :
     q.next
 
 
+def executeJri (q : State) (imm : DataWord) (cmp : CmpFlag) : State :=
+  if q.check cmp then
+    match relAddr q.pc imm with
+    | none        => q.fault (CsrCause.addressOverflow (.access .execute))
+    | some target => { q with pc := target }
+  else
+    q.next
+
+
 def executeJmp (q : State) (rs1 : GpReg) (rs2 : GpReg) (cmp : CmpFlag) : State :=
   if q.check cmp then
     { q with pc := q.register rs1 ++ q.register rs2 }
@@ -242,6 +256,7 @@ def decodeAndExecute (q : State) : State :=
     | .rsr     rs1 rs2 csr => executeRsr    q rs1 rs2 csr
     | .wsr     rs1 rs2 csr => executeWsr    q rs1 rs2 csr
     | .jal     rs1 rs2 cmp => executeJal    q rs1 rs2 cmp
+    | .jri     imm cmp     => executeJri    q imm cmp
     | .jmp     rs1 rs2 cmp => executeJmp    q rs1 rs2 cmp
     | .jmpCsr  csr cmp     => executeJmpCsr q csr cmp
     | .syscall rs          => executeSyscall q rs
