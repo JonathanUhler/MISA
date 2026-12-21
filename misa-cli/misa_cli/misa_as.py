@@ -16,7 +16,7 @@ Author: Jonathan Uhler
 
 
 from argparse import ArgumentParser, Namespace
-from enum import Enum
+from enum import Enum, nonmember
 import os
 from pathlib import Path
 import shlex
@@ -72,7 +72,7 @@ help_text: str = (
 
 class Optimization(Enum):
 
-    OPTION_PREFIX: str = "--O"
+    OPTION_PREFIX: str = nonmember("--O")
 
     JRI_REWRITES: tuple = (
         "jri-rewrites", 0x0001, True,
