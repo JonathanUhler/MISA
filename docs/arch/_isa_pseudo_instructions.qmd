@@ -113,8 +113,9 @@ JMP ALWAYS RSCRATCH0 RSCRATCH1
 ```
 
 If `IMM` is within the range of a `JRI` instruction, assemblers SHOULD instead emit the single
-instruction `JRI ALWAYS ((IMM - @) >> 1)`, where `@` is the address of the emitted `JRI`
-instruction. 
+instruction `JRI ALWAYS ((IMM - @) >> 1)`, where `@` is the address of the emitted `JRI`. In this
+case, as is true of the ABI in general, the value of `RSCRATCH` SHOULD NOT be relied on between
+instructions.
 
 ### `INC`
 **Architecture:** Core
@@ -160,7 +161,9 @@ JMP CMP RSCRATCH0 RSCRATCH1
 ```
 
 If `IMM` is within the range of a `JRI` instruction, assemblers SHOULD instead emit the single
-instruction `JRI CMP ((IMM - @) >> 1)`, where `@` is the address of the emitted `JRI` instruction. 
+instruction `JRI CMP ((IMM - @) >> 1)`, where `@` is the address of the emitted `JRI` instruction.
+In this case, as is true of the ABI in general, the value of `RSCRATCH` SHOULD NOT be relied on
+between instructions.
 
 ### `MOV`
 **Architecture:** Core

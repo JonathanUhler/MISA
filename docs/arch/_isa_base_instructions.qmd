@@ -648,14 +648,15 @@ Faults:
 **Architecture:** Core
 
 The primary opcode for `JRI` has two variants depending on a fifth opcode flag bit. The most
-significant bit of the instruction encoding decides between a `JRI` (which performs relative jumps and does not link) and `JAL` (which performs absolute jumps and links).
+significant bit of the instruction encoding decides between a `JRI` (which performs relative jumps
+and does not link) and `JAL` (which performs absolute jumps and links).
 
 Usage: `JRI CMP IMM`
 
 Description: If the comparison type `CMP` is true as determined by the current ALU flags, add the
-8-bit unsigned immediate offset `IMM`, multiplied by 2, to `PC`. Assemblers SHOULD NOT permit the
-use of `JRI` with integer literal offsets, and SHOULD instead require `IMM` to be an assembler
-label, the relative distance to which is calculated.
+8-bit unsigned immediate offset `IMM`, sign-extended and multiplied by 2, to `PC`. Assemblers SHOULD
+NOT permit the use of `JRI` with integer literal offsets, and SHOULD instead require `IMM` to be an
+assembler label, the relative distance to which is calculated.
 
 Encoding:
 ```{python}
