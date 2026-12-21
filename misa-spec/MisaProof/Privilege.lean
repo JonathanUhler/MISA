@@ -364,7 +364,7 @@ theorem jmpCsr_user_readable (q : State) (csr : CsrReg) (hu : q.userMode = true)
 -- fault or system call handler, so no instruction available to User Mode raises its own privilege.
 -- A fault which cannot read its own handler address halts instead, which the fault disjunct covers
 -- and which is no escape either. Each instruction is unfolded inside its own branch: unfolding all
--- eighteen into one goal before splitting is too large to elaborate.
+-- nineteen into one goal before splitting is too large to elaborate.
 theorem decodeAndExecute_contained (s : State) (hu : s.userMode = true) :
     (decodeAndExecute s).userMode = true
       \/ (decodeAndExecute s).inFaultHandler
@@ -450,7 +450,8 @@ theorem decodeAndExecute_contained (s : State) (hu : s.userMode = true) :
       next hg =>
         refine next_contained3 s _ hu ?_
         exact wsr_user_preserves_userMode s _ _ hu hg
-    -- JAL and JMP reach either their target or the increment
+    -- JAL, JRI, and JMP reach either their target or the increment, unless JAL's link or JRI's
+    -- target leaves the address range
     next =>
       simp only [executeJal]
       split
@@ -462,6 +463,18 @@ theorem decodeAndExecute_contained (s : State) (hu : s.userMode = true) :
           refine Or.inl ?_
           rw [<- hu]
           exact writeSpecial_userMode s CsrReg.raddr link (by decide) (by decide)
+      next =>
+        refine next_contained3 s _ hu ?_
+        rfl
+    next =>
+      simp only [executeJri]
+      split
+      next =>
+        split
+        next => exact Or.inr (Or.inl (fault_enters_fault_handler _ _))
+        next =>
+          refine Or.inl ?_
+          exact hu
       next =>
         refine next_contained3 s _ hu ?_
         rfl
@@ -1032,7 +1045,7 @@ theorem decodeAndExecute_pendIr (q : State) :
     (decodeAndExecute q).cntxt.pendIr = q.cntxt.pendIr := by
   simp only [decodeAndExecute, executeHalt, executeSyscall, executeAdd, executeAdc, executeSub,
              executeSbb, executeAnd, executeOr, executeXor, executeRrc, executeSet, executeLd,
-             executeSt, executeRsr, executeWsr, executeJal, executeJmp, executeJmpCsr]
+             executeSt, executeRsr, executeWsr, executeJal, executeJri, executeJmp, executeJmpCsr]
   repeat (any_goals split)
   all_goals
     simp only [State.next_pendIr, State.fault_pendIr, State.faultAt_pendIr, State.writeReg_cntxt,

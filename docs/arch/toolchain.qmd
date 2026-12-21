@@ -24,7 +24,7 @@ The assembler produces object files in a simple format accepted by the MISA link
 assembling will also invoke the linker to produce a final binary, although this step can be
 omitted.
 
-### Assembler Pipeline
+### Pipeline Overview
 
 The `misa-as` assembler is a wrapper CLI utility for several core binaries including the assembler,
 but also the preprocessor and linker.
@@ -39,7 +39,7 @@ pipeline:
 3) The generated object files, as well as any non-source files originally passed to `misa-as`, are
    passed to the MISA linker to produce the final flat binary.
 
-### Assembler Command Line
+### Command Line Usage
 
 `misa-as` classifies its inputs by extension. Source files end with the case-insensitive extensions
 `.asm`, `.s`, or `.src`, and are preprocessed and assembled. Any other input is treated as a
@@ -57,7 +57,7 @@ The following flags control how far the pipeline runs and how it behaves:
 - `-o <file>` sets the output path.
 - `-l <options>` passes a string of extra options through to the linker.
 
-### Assembler Semantics
+### Semantics
 
 #### Instructions
 
@@ -92,7 +92,7 @@ loop:
 In this case, the label `loop` has the relative address in this code of 0x0004, and refers to
 the `SET2` instruction.
 
-#### Assembler Directives
+#### Directives
 
 `misa-as` supports several assembler directives that change the behavior of the assembler and its
 code generation. Directives are C-style reserved identifiers that begin with a period ('.') and
@@ -120,7 +120,7 @@ The following directives are currently supported by `misa-as`:
 - `.section <String>`: Defines for the linker that all the following code until the next
   section directive should be placed in a section called `<String>`
   
-#### Preprocessor Directives
+#### Preprocessor Directive
 
 `misa-as` also supports preprocessor directives, but these are not resolved by the assembler
 directly. See the section of the MISA preprocessor `misa-pr` for more information on syntax.
@@ -236,6 +236,32 @@ Assembling this code to an object file with `misa-as -a start.S -o start.o` will
 following object code:
 
 ![](figures/start.png)
+
+### Optimizations
+
+`misa-as` supports optional optimization passes to reduce code size or improve code performance.
+Some optimizations are enabled by default and must be disabled explicitly, and others are disabled
+unless enabled explicitly.
+
+All optimizations are available with `--O<opt>` and `--Ono-<opt>` command line flag pairs.
+Specifying `--O<opt>` will enable the `<opt>` optimization, and `--Ono-<opt>` will disable it. The
+list of currently supported optimizations is as follows, given by their flag names.
+
+#### `jri-rewrites`
+
+Default: Enabled
+
+When enabled, the `jri-rewrites` optimizer pass will replace eligible `JMPI` and `GOTO` pseudo
+instructions with a single relative jump using `JRI` instead of the absolute jump using two `SET`s
+and one `JMP`.
+
+This optimization is only made when the target of the `JMPI` or `GOTO` is within the same assembler
+section (i.e. the optimization is not made after linking) and the jump target is within -256 / +254
+bytes of the inserted `JRI`.
+
+In practical uses, loops and conditional logic within single functions can always be written with a
+`JRI` instruction, while allowing the easier-to-read `JMPI` and `GOTO` macros. The linking macros,
+`JALI` and `CALL` are never eligible for this optimization.
 
 ## Linker
 

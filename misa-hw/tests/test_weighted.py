@@ -9,7 +9,7 @@ from generators import (
     INTERRUPT_BASE, Item, Knobs, PROFILES, Program, SUBROUTINE_BASE, weighted_program
 )
 from memory import MemoryLatency
-from programs import PROGRAM_BASE, jal_inst, set_inst
+from programs import PROGRAM_BASE, jal_inst, jri_inst, set_inst
 from spec import SpecDriver
 from target import Target
 
@@ -127,6 +127,34 @@ def test_a_branch_past_the_body_lands_on_the_epilogue() -> None:
         "a target one past the last item is the epilogue, which is where a branch at the end of "
         "the body has to go"
     )
+
+
+def test_a_relative_branch_resolves_to_the_item_it_jumps_to() -> None:
+    knobs: Knobs = Knobs("relative", "one relative branch over two instructions", length = 0)
+    body: tuple = (
+        Item("set", (set_inst(GpReg.RA, 0x01),)),
+        Item("relative", (jri_inst(CmpFlag.EQUAL, 0),), target = 3),
+        Item("set", (set_inst(GpReg.RB, 0x02),)),
+        Item("set", (set_inst(GpReg.RC, 0x03),))
+    )
+    program: Program = replace(weighted_program(knobs, 0), body = body)
+
+    offsets, _ = program.offsets()
+    assert program.main_words()[offsets[1]] == \
+        jri_inst(CmpFlag.EQUAL, offsets[3] - offsets[1]), (
+        "a relative branch keeps its comparison, and its offset counts words from the branch to "
+        "the item it jumps to"
+    )
+
+
+@mark.parametrize("knobs", PROFILES, ids = profile_label)
+def test_every_relative_branch_is_within_reach(knobs: Knobs) -> None:
+    relative: int = 0
+    for seed in range(32):
+        program: Program = weighted_program(knobs, seed)
+        program.main_words()
+        relative += sum(1 for item in program.body if (item.kind == "relative"))
+    assert relative, f"the {knobs.name} profile never produced a relative branch"
 
 
 @mark.subset

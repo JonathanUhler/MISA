@@ -122,6 +122,73 @@ theorem goto_reaches_target (q : State) (hwf : q.WF) (hi : DataWord) (lo : DataW
   simp [executeJmp, h3, h1, h2]
 
 
+-- The JMPI expansion writes its immediate into RSCRATCH0 and RSCRATCH1, and then either branches to
+-- the immediate or falls through to the instruction six bytes on, changing nothing else
+theorem jmpi_expansion (q : State) (cmp : CmpFlag) (hi : DataWord) (lo : DataWord)
+    (hpc : q.pc < 0xFFFA#16) :
+    let regs := (q.regs.set GpReg.rscratch0.enc hi).set GpReg.rscratch1.enc lo
+    executeJmp (executeSet (executeSet q GpReg.rscratch0 hi) GpReg.rscratch1 lo)
+        GpReg.rscratch0 GpReg.rscratch1 cmp
+      = if q.check cmp then { q with regs := regs, pc := hi ++ lo }
+        else { q with regs := regs, pc := q.pc + 6 } := by
+  intro regs
+  let q1 : State := { q with regs := q.regs.set GpReg.rscratch0.enc hi, pc := q.pc + 2 }
+  let q2 : State := { q with regs := regs, pc := q.pc + 2 + 2 }
+  have e1 : executeSet q GpReg.rscratch0 hi = q1 :=
+    next_of_lt (q.setReg GpReg.rscratch0 hi) (by show q.pc < 0xFFFE#16; bv_decide)
+  have e2 : executeSet q1 GpReg.rscratch1 lo = q2 :=
+    next_of_lt (q1.setReg GpReg.rscratch1 lo) (by show q.pc + 2 < 0xFFFE#16; bv_decide)
+  have e3 : q2.next = { q with regs := regs, pc := q.pc + 2 + 2 + 2 } :=
+    next_of_lt q2 (by show q.pc + 2 + 2 < 0xFFFE#16; bv_decide)
+  have h6 : q.pc + 2 + 2 + 2 = q.pc + 6 := by bv_decide
+  have hr0 : q2.register GpReg.rscratch0 = hi := by simp [q2, regs, State.register, GpReg.enc]
+  have hr1 : q2.register GpReg.rscratch1 = lo := by simp [q2, regs, State.register]
+  have hck : q2.check cmp = q.check cmp := rfl
+  rw [e1, e2]
+  cases hc : q.check cmp
+  next => simp only [executeJmp, hck, hc, e3, h6, Bool.false_eq_true, ite_false]
+  next =>
+    simp only [executeJmp, hck, hc, hr0, hr1, ite_true]
+    rfl
+
+
+-- A JRI whose target is the immediate of a JMPI does what the JMPI expansion does from the same
+-- state, except that it leaves RSCRATCH0 and RSCRATCH1 alone and falls through to the instruction
+-- after itself. FLAGS, the other special registers, and memory come out the same. This is what
+-- licenses an assembler to emit a JRI for a JMPI or GOTO whose target is in range.
+theorem jri_matches_jmpi (q : State) (imm : DataWord) (cmp : CmpFlag) (hi : DataWord)
+    (lo : DataWord) (ht : relAddr q.pc imm = some (hi ++ lo)) (hpc : q.pc < 0xFFFA#16) :
+    let q3 := executeJmp (executeSet (executeSet q GpReg.rscratch0 hi) GpReg.rscratch1 lo)
+      GpReg.rscratch0 GpReg.rscratch1 cmp
+    executeJri q imm cmp
+      = if q.check cmp then { q3 with regs := q.regs }
+        else { q3 with regs := q.regs, pc := q.pc + 2 } := by
+  intro q3
+  have e3 := jmpi_expansion q cmp hi lo hpc
+  simp only [q3, e3]
+  cases hc : q.check cmp
+  next =>
+    simp only [executeJri, hc]
+    exact next_of_lt q (by bv_decide)
+  next =>
+    simp only [executeJri, hc, ht]
+    rfl
+
+
+-- So the JRI and the JMPI expansion agree on every register other than RSCRATCH0 and RSCRATCH1
+theorem jri_matches_jmpi_registers (q : State) (imm : DataWord) (cmp : CmpFlag) (hi : DataWord)
+    (lo : DataWord) (ht : relAddr q.pc imm = some (hi ++ lo)) (hpc : q.pc < 0xFFFA#16)
+    (g : GpReg) (h0 : Ne g GpReg.rscratch0) (h1 : Ne g GpReg.rscratch1) :
+    (executeJri q imm cmp).register g
+      = (executeJmp (executeSet (executeSet q GpReg.rscratch0 hi) GpReg.rscratch1 lo)
+          GpReg.rscratch0 GpReg.rscratch1 cmp).register g := by
+  have he0 : Ne g.enc GpReg.rscratch0.enc := fun he => h0 (GpReg.enc_inj _ _ he)
+  have he1 : Ne g.enc GpReg.rscratch1.enc := fun he => h1 (GpReg.enc_inj _ _ he)
+  rw [jri_matches_jmpi q imm cmp hi lo ht hpc, jmpi_expansion q cmp hi lo hpc]
+  cases q.check cmp
+  all_goals simp [State.register, he0, he1]
+
+
 -- Advancing the program counter leaves RADDR unchanged
 theorem next_raddr (q : State) :
     (State.next q).special CsrReg.raddr = q.special CsrReg.raddr := by

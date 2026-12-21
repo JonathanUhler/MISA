@@ -268,6 +268,7 @@ packInst inst =
     WsrInst  csr  rs1 rs2 -> packFormatRRC 0xD rs1 rs2 csr
     JalInst  flag rs1 rs2 -> packFormatRRF 0xE rs1 rs2 flag
     JmpInst  flag rs1 rs2 -> packFormatRRF 0xF rs1 rs2 flag
+    JriInst  flag imm     -> packFormatJri 0xE flag imm
     JmpCsrInst flag csr   -> packFormatCF  0xF csr flag
     -- System call extension
     SyscallInst rs        -> [0x0 .|. shiftL (fromReg rs) 4, 0x80]
@@ -282,6 +283,10 @@ packInst inst =
     packFormatRRC op r1 r2 c  = [op .|. shiftL (fromReg r1) 4, fromReg r2 .|. shiftL (fromCsr c) 4]
     packFormatRRF op r1 r2 f  = [op .|. shiftL (fromReg r1) 4, fromReg r2 .|. shiftL (fromFlag f) 4]
     packFormatCF  op c  f     = [op .|. shiftL (fromCsr c) 4, shiftL (fromFlag f) 4 .|. 0x80]
+    packFormatJri op f  i     = case i of
+      IntImm _ n   -> [op .|. shiftL (fromIntegral (n .&. 0xF)) 4,
+                       fromIntegral (shiftR (n .&. 0xFF) 4) .|. shiftL (fromFlag f) 4 .|. 0x80]
+      LabelImm _ l -> error ("logic error: the JRI to " ++ l ++ " was never resolved to an offset")
     fromReg r  = fromIntegral (fromEnum r)
     fromCsr c  = case c of
       SADDR -> 0x1

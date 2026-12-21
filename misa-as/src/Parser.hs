@@ -229,6 +229,10 @@ parseLowImm = choice
   ]
 
 
+parseLabelImm :: Parser Imm
+parseLabelImm = LabelImm Full <$> parseNeverReservedIdentifier <?> "label name"
+
+
 parseFullImm :: Parser Imm
 parseFullImm = choice
   [
@@ -259,6 +263,7 @@ coreInsts extns =
     (\f (r1, r2) -> JalInst f r1 r2)  <$> (parseThisIdent "jal"  *> parseCmpFlag) <*> parseRegPair,
     try ((\f c -> JmpCsrInst f c)     <$> (parseThisIdent "jmp"  *> parseCmpFlag) <*> parseCsrReg extns),
     (\f (r1, r2) -> JmpInst f r1 r2)  <$> (parseThisIdent "jmp"  *> parseCmpFlag) <*> parseRegPair,
+    JriInst <$> (parseThisIdent "jri" *> parseCmpFlag) <*> parseLabelImm,
     -- Pseudo instructions
     (\(rd1, rd2) (rs1, rs2) (rs3, rs4) -> Add2Inst rd1 rd2 rs1 rs2 rs3 rs4)
                <$> (parseThisIdent "add2" *> parseRegPair) <*> parseRegPair <*> parseRegPair,

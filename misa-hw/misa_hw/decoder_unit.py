@@ -15,11 +15,13 @@ class DecoderUnit(Component):
     n3: Out(4)
     imm4: Out(4)
     imm8: Out(8)
+    jri_imm: Out(8)
     cmp: Out(3)
     csr: Out(CsrReg, init = CsrReg.SADDR)
     csr_user_readable: Out(1)
     csr_user_writable: Out(1)
     is_jmp_csr: Out(1)
+    is_jri: Out(1)
     is_syscall: Out(1)
     is_illegal: Out(1)
 
@@ -34,8 +36,10 @@ class DecoderUnit(Component):
             self.n3.eq(self.inst[12:16]),
             self.imm4.eq(self.inst[12:16]),
             self.imm8.eq(self.inst[8:16]),
+            self.jri_imm.eq(self.inst[4:12]),
             self.cmp.eq(self.inst[12:15]),
             self.is_jmp_csr.eq((self.op == Op.JMP) & self.inst[15]),
+            self.is_jri.eq((self.op == Op.JAL) & self.inst[15]),
             self.is_syscall.eq((self.op == Op.HALT) & self.inst[15])
         ]
 
@@ -71,7 +75,6 @@ class DecoderUnit(Component):
 
         is_illegal_halt_resv: Value = (self.op == Op.HALT) & (self.inst[8:15] != 0)
         is_illegal_rrc_resv: Value  = (self.op == Op.RRC) & (self.n3 != 0)
-        is_illegal_jal_resv: Value  = (self.op == Op.JAL) & self.inst[15]
         is_illegal_jmp_resv: Value  = self.is_jmp_csr & (self.n2 != 0)
 
         is_illegal_csr: Value = \
@@ -82,8 +85,8 @@ class DecoderUnit(Component):
             self.is_syscall & ~(self.extns & Extn.SYSCALL).any()
 
         m.d.comb += self.is_illegal.eq(
-            is_illegal_halt_resv | is_illegal_rrc_resv | is_illegal_jal_resv | is_illegal_jmp_resv |
-            is_illegal_csr | is_illegal_cmp | is_illegal_syscall
+            is_illegal_halt_resv | is_illegal_rrc_resv | is_illegal_jmp_resv | is_illegal_csr |
+            is_illegal_cmp | is_illegal_syscall
         )
 
         return m

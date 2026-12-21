@@ -103,14 +103,19 @@ def test_the_first_alphabet_produces_every_dependency_a_pair_can_carry() -> None
     assert fields(FIRSTS, Op.WSR, 12, 0xF) == set(range(16)), "every CSR is written"
     assert GpReg.RSCRATCH1 in fields(FIRSTS, Op.LD, 8, 0xF), "a stack load updates SADDR"
     assert GpReg.RSCRATCH1 in fields(FIRSTS, Op.ST, 8, 0xF), "a stack store updates SADDR"
-    assert fields(FIRSTS, Op.JAL, 12, 0b111) == set(range(8)), "a JAL links for the second"
+    assert fields(FIRSTS, Op.JAL, 12, 0b111, top = 0) == set(range(8)), \
+        "a JAL links for the second"
+    assert fields(FIRSTS, Op.JAL, 12, 0b111, top = 1) == set(range(8)), \
+        "a JRI lands on the second whether or not it is taken"
     assert fields(FIRSTS, Op.HALT, 15, 0b1) == {0, 1}, "both HALT and SYSCALL lead a pair"
 
 
 def test_the_second_alphabet_consumes_every_dependency_a_pair_can_carry() -> None:
     for op in CARRY_OPS:
         assert fields(SECONDS, op, 4, 0xF), f"{Op(op).name} consumes the carry the first left"
-    assert fields(SECONDS, Op.JAL, 12, 0b111) == set(range(8)), "every comparison consumes FLAGS"
+    assert fields(SECONDS, Op.JAL, 12, 0b111, top = 0) == set(range(8)), \
+        "every comparison consumes FLAGS"
+    assert fields(SECONDS, Op.JAL, 12, 0b111, top = 1) == set(range(8)), "a relative one too"
     assert fields(SECONDS, Op.JMP, 12, 0b111, top = 0) == set(range(8))
     assert fields(SECONDS, Op.JMP, 12, 0b111, top = 1) == set(range(8)), "through a CSR as well"
     assert fields(SECONDS, Op.RSR, 12, 0xF) == set(range(16)), "every CSR is read back"

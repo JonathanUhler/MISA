@@ -1,12 +1,29 @@
-module Encoder (encodeProgram, resolvePseudoInst) where
+module Encoder (EncodeError(..),
+                splitSecs,
+                encodeSecs,
+                resolvePseudoInst,
+                statSize,
+                layoutWith,
+                uniqueLabels,
+                labelAddrs,
+                jriReaches) where
 
 
 import Grammar
 import ObjectFile
 
 import Data.Char (ord)
+import Data.Int (Int8)
 import qualified Data.Map as Map
+import qualified Data.Set as Set
 import Data.Word (Word8, Word16)
+
+
+data EncodeError
+  = JriTargetNotInSec Label Label
+  | JriTargetOutOfRange Label Int
+  | JriTargetOddDistance Label Int
+  deriving Show
 
 
 splitSecs :: Program -> [(Label, Program)]
@@ -183,12 +200,65 @@ extractRelocs statements = getWithPc statements 0
     fromPart High = HighReloc
 
 
-encoderCreateSec :: (Label, Program) -> Sec
-encoderCreateSec (name, statements) = Sec name code syms relocs
-  where code   = extractCode statements
-        syms   = extractSyms statements
-        relocs = extractRelocs statements
+statSize :: Stat -> Int
+statSize (InstStat inst)          = 2 * length (resolvePseudoInst inst)
+statSize (DirStat (WordDir _))    = 1
+statSize (DirStat (ArrayDir a))   = length a
+statSize (DirStat (AddrDir _))    = 2
+statSize (DirStat (AsciiDir v))   = length v
+statSize (DirStat (AsciizDir v))  = length v + 1
+statSize (DirStat (SpaceDir s))   = fromIntegral s
+statSize _                        = 0
 
 
-encodeProgram :: Program -> BinaryObject
-encodeProgram stats = map encoderCreateSec (splitSecs (resolvePseudoInsts stats))
+layoutWith :: [Int] -> [Int]
+layoutWith = init . scanl (+) 0
+
+
+uniqueLabels :: Program -> Set.Set Label
+uniqueLabels stats = Map.keysSet (Map.filter (== 1) counts)
+  where counts = Map.fromListWith (+) [(label, 1 :: Int) | LabelStat label <- stats]
+
+
+labelAddrs :: Program -> [Int] -> Map.Map Label Int
+labelAddrs stats addrs = Map.fromList [(label, addr) | (LabelStat label, addr) <- zip stats addrs,
+                                                       Set.member label unique]
+  where unique = uniqueLabels stats
+
+
+jriInRange :: Int -> Bool
+jriInRange distance = distance >= minDistance && distance <= maxDistance
+  where minDistance = 2 * (fromIntegral (minBound :: Int8))
+        maxDistance = 2 * (fromIntegral (maxBound :: Int8))
+
+
+jriReaches :: Int -> Bool
+jriReaches distance = even distance && jriInRange distance
+
+
+resolveJris :: Label -> Program -> Either EncodeError Program
+resolveJris secName stats = mapM resolve (zip stats addrs)
+  where
+    addrs  = layoutWith (map statSize stats)
+    labels = labelAddrs stats addrs
+    resolve (InstStat (JriInst cmp (LabelImm _ label)), addr) = case Map.lookup label labels of
+      Nothing -> Left (JriTargetNotInSec label secName)
+      Just target
+        | not (jriInRange distance) -> Left (JriTargetOutOfRange label distance)
+        | odd distance              -> Left (JriTargetOddDistance label distance)
+        | otherwise                 -> Right (InstStat (JriInst cmp (IntImm Full (div distance 2))))
+        where distance = target - addr
+    resolve (stat, _) = Right stat
+
+
+encoderCreateSec :: (Label, Program) -> Either EncodeError Sec
+encoderCreateSec (name, statements) = do
+  resolved <- resolveJris name (resolvePseudoInsts statements)
+  let code   = extractCode resolved
+      syms   = extractSyms resolved
+      relocs = extractRelocs resolved
+  return (Sec name code syms relocs)
+
+
+encodeSecs :: [(Label, Program)] -> Either EncodeError BinaryObject
+encodeSecs = mapM encoderCreateSec

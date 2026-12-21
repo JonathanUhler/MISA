@@ -167,7 +167,7 @@ theorem decodeAndExecute_preserves_vectors (q : State) (a : AddrWord)
         | exact ld_preserves_memory q _ _ _ a
         | (simp only [executeHalt, executeSyscall, executeAdd, executeAdc, executeSub, executeSbb,
                       executeAnd, executeOr, executeXor, executeRrc, executeSet, executeRsr,
-                      executeWsr, executeJal, executeJmp, executeJmpCsr]
+                      executeWsr, executeJal, executeJri, executeJmp, executeJmpCsr]
            repeat (any_goals split)
            -- The memory frames come first: they are cheap, where rfl would try to evaluate a
            -- table lookup against a symbolic table before failing

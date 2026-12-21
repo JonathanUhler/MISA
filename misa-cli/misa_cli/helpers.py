@@ -1,4 +1,4 @@
-from argparse import HelpFormatter
+from argparse import Action, ArgumentParser, HelpFormatter, Namespace
 import os
 import sys
 from tempfile import TemporaryDirectory
@@ -16,6 +16,30 @@ class SmartHelpFormatter(HelpFormatter):
             for line in lines
         ]
         return "\n".join(wrapped)
+
+
+class PrefixedBooleanOptionalAction(Action):
+
+    def __init__(self, option_strings: list, dest: str, prefix: str, default: bool = None,
+                 required: bool = False,
+                 help: str = None) -> None:  # pylint:disable=redefined-builtin
+        pairs: list = []
+        for option in option_strings:
+            if (not option.startswith(prefix)):
+                raise ValueError(f"option '{option}' does not start with the prefix '{prefix}'")
+            pairs += [option, f"{prefix}no-{option[len(prefix):]}"]
+        super().__init__(pairs, dest, nargs = 0, default = default, required = required,
+                         help = help)
+        self.prefix = prefix
+
+
+    def __call__(self, parser: ArgumentParser, namespace: Namespace, values: list,
+                 option_string: str = None) -> None:
+        setattr(namespace, self.dest, not option_string.startswith(f"{self.prefix}no-"))
+
+
+    def format_usage(self) -> str:
+        return " | ".join(self.option_strings)
 
 
 def error(program: str, message: str) -> None:

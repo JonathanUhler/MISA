@@ -23,7 +23,8 @@ decodeObject objPath decodeAll = do
       exitWith (ExitFailure 1)
     Right obj -> return obj
 
-  let rawBinary = concatMap (\(Sec _ [LiteralCode binary] _ _) -> binary) binObject
+  let decoded   = secsToDecode binObject decodeAll
+  let rawBinary = concatMap (\(Sec _ [LiteralCode binary] _ _) -> binary) decoded
   let rawProg   = decodeBinaryObject binObject decodeAll
   let prog      = rewriteProgram rawProg
   let strProg   = printProgram rawBinary prog

@@ -217,8 +217,8 @@ def test_the_reserved_comparison_cannot_reach_the_cmp_unit() -> None:
 
 
 DECODER_FIELDS: tuple = (
-    "op", "n1", "n2", "n3", "imm4", "imm8", "cmp", "csr",
-    "csr_user_readable", "csr_user_writable", "is_jmp_csr", "is_syscall", "is_illegal"
+    "op", "n1", "n2", "n3", "imm4", "imm8", "jri_imm", "cmp", "csr",
+    "csr_user_readable", "csr_user_writable", "is_jmp_csr", "is_jri", "is_syscall", "is_illegal"
 )
 
 GATED_WORDS: tuple = (
@@ -249,6 +249,7 @@ def decode_model(word: int, extns: int) -> dict:
     top: int = (word >> 15) & 1
 
     is_jmp_csr: int = int((op == Op.JMP) and bool(top))
+    is_jri: int = int((op == Op.JAL) and bool(top))
     is_syscall: int = int((op == Op.HALT) and bool(top))
     csr: int = n1 if (is_jmp_csr) else n3
 
@@ -260,7 +261,7 @@ def decode_model(word: int, extns: int) -> dict:
     elif ((op == Op.RSR) or (op == Op.WSR)):
         illegal = not csr_available(csr, extns)
     elif (op == Op.JAL):
-        illegal = bool(top) or (cmp == RESERVED_CMP)
+        illegal = cmp == RESERVED_CMP
     elif (op == Op.JMP):
         illegal = (cmp == RESERVED_CMP) or (
             bool(is_jmp_csr) and ((n2 != 0) or not csr_available(csr, extns))
@@ -268,10 +269,11 @@ def decode_model(word: int, extns: int) -> dict:
 
     return {
         "op": op, "n1": n1, "n2": n2, "n3": n3, "imm4": n3, "imm8": (word >> 8) & 0xFF,
-        "cmp": cmp, "csr": csr,
+        "jri_imm": (word >> 4) & 0xFF, "cmp": cmp, "csr": csr,
         "csr_user_readable": int(csr in USER_READABLE_CSRS),
         "csr_user_writable": int(csr in USER_WRITABLE_CSRS),
-        "is_jmp_csr": is_jmp_csr, "is_syscall": is_syscall, "is_illegal": int(illegal)
+        "is_jmp_csr": is_jmp_csr, "is_jri": is_jri, "is_syscall": is_syscall,
+        "is_illegal": int(illegal)
     }
 
 

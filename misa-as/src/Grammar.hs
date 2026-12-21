@@ -54,6 +54,7 @@ data Inst
   | JalInst  CmpFlag GpReg GpReg
   | JmpInst  CmpFlag GpReg GpReg
   | JmpCsrInst CmpFlag CsrReg
+  | JriInst  CmpFlag Imm
   -- Pseudo instructions
   | Add2Inst  GpReg   GpReg GpReg GpReg GpReg GpReg
   | And2Inst  GpReg   GpReg GpReg GpReg GpReg GpReg
@@ -93,6 +94,7 @@ data Inst
 data Op
   -- Base instructions
   = HALT | ADD | ADC | SUB | SBB | AND | OR | XOR | RRC | SET | LD | ST | RSR | WSR | JAL | JMP
+  | JRI
   -- Pseudo instructions
   | ADD2 | AND2 | CALL | CLR | CMP | DEC | GOTO | INC | JALI | JMPI | MOV | MOV2 | NOP | OR2 | POP
   | POP2 | POPS | PUSH | PUSH2 | PUSHS | RET | RRC2 | SALLOC | SFREE | SET2 | SUB2 | XOR2

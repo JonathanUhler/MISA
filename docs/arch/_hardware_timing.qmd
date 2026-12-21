@@ -54,15 +54,15 @@ clock speed, programmers can expect the following performance from `misa-hw`. Al
 measurements are in cycles-per-instruction.
 
 The "General" column covers `ADD`, `ADC`, `SUB`, `SBB`, `AND`, `OR`, `XOR`, `RRC`, `SET`, and
-`WSR`. "Br. T" applies to both `JMP` and `JAL` when the branch is taken, and "Br. NT" applies to
-both when the branch is not taken (which is the same as a general instruction). `POP` takes 2 cycles
-more than `LD`, and `PUSH` up to 2 cycles fewer than `ST`.
+`WSR`. "Br. T" applies to both `JMP`, `JAL`, and `JRI` when the branch is taken, and "Br. NT"
+applies to all three when the branch is not taken (which is the same as a general instruction).
+`POP` takes 2 cycles more than `LD`, and `PUSH` up to 2 cycles fewer than `ST`.
 
 The `LD` and `ST` columns measure runs of back-to-back accesses, where the memory controller's
 prefetch buffer often already holds the instruction after an access (see `QspiController`). With a
-read delay of +0 or +1, an `LD` followed by a general instruction takes 84 cycles for the pair at 12,
-25, and 50 MHz, and 104 to 106 at 5 MHz. An `ST` followed by a general instruction takes 76 cycles,
-and 96 to 100 at 5 MHz.
+read delay of +0 or +1, an `LD` followed by a general instruction takes 84 cycles for the pair at
+12, 25, and 50 MHz, and 104 to 106 at 5 MHz. An `ST` followed by a general instruction takes 76
+cycles, and 96 to 100 at 5 MHz.
 
 | Clock | Read Delay | General | `LD` | `ST` | `RSR` | Br. T | Br. NT |
 |---------|------------|---------|-------|-------|-------|-------|--------|
@@ -113,21 +113,21 @@ of cycles, the column gives their range.
 Returning from a system call or interrupt context (under the respective architectural extension)
 takes the following number of cycles.
 
-| Clock   | Read Delay | `RETS` | `RETI` |
+| Clock | Read Delay | `RETS` | `RETI` |
 |---------|------------|--------|--------|
-| 5 MHz   | +0 cycles  | 36     | 38     |
-| 5 MHz   | +1 cycles  | 38     | 40     |
-| 5 MHz   | +2 cycles  | 38     | 40     |
-| 5 MHz   | +3 cycles  | 40     | 42     |
-| 12 MHz  | +0 cycles  | 44     | 44     |
-| 12 MHz  | +1 cycles  | 44     | 48     |
-| 12 MHz  | +2 cycles  | 48     | 48     |
-| 12 MHz  | +3 cycles  | 48     | 52     |
-| 25 MHz  | +0 cycles  | 44     | 44     |
-| 25 MHz  | +1 cycles  | 44     | 48     |
-| 25 MHz  | +2 cycles  | 48     | 48     |
-| 25 MHz  | +3 cycles  | 48     | 52     |
-| 50 MHz  | +0 cycles  | 44     | 44     |
-| 50 MHz  | +1 cycles  | 44     | 48     |
-| 50 MHz  | +2 cycles  | 48     | 48     |
-| 50 MHz  | +3 cycles  | 48     | 52     |
+| 5 MHz | +0 cycles | 36 | 38 |
+| 5 MHz | +1 cycles | 38 | 40 |
+| 5 MHz | +2 cycles | 38 | 40 |
+| 5 MHz | +3 cycles | 40 | 42 |
+| 12 MHz | +0 cycles | 44 | 44 |
+| 12 MHz | +1 cycles | 44 | 48 |
+| 12 MHz | +2 cycles | 48 | 48 |
+| 12 MHz | +3 cycles | 48 | 52 |
+| 25 MHz | +0 cycles | 44 | 44 |
+| 25 MHz | +1 cycles | 44 | 48 |
+| 25 MHz | +2 cycles | 48 | 48 |
+| 25 MHz | +3 cycles | 48 | 52 |
+| 50 MHz | +0 cycles | 44 | 44 |
+| 50 MHz | +1 cycles | 44 | 48 |
+| 50 MHz | +2 cycles | 48 | 48 |
+| 50 MHz | +3 cycles | 48 | 52 |

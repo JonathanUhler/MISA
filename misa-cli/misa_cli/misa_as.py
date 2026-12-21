@@ -16,11 +16,14 @@ Author: Jonathan Uhler
 
 
 from argparse import ArgumentParser, Namespace
+from enum import Enum, nonmember
 import os
 from pathlib import Path
 import shlex
 from tempfile import NamedTemporaryFile
-from misa_cli.helpers import SmartHelpFormatter, error, sort_paths, get_extn_bits
+from misa_cli.helpers import (
+    PrefixedBooleanOptionalAction, SmartHelpFormatter, error, sort_paths, get_extn_bits
+)
 from misa_cli.tools import Tool, run_tool
 
 
@@ -61,7 +64,40 @@ help_text: str = (
     "\n\n"
     "Architecture extensions defined in the MISA ISA manual may be enabled with the -e flag. By "
     "default, no extensions are enabled and the assembler only recognizes the core architecture."
+    "\n\n"
+    "Optimization passes are enabled with --O<opt> and disabled with --Ono-<opt>. When neither is "
+    "given, each pass uses the default listed for it below."
 )
+
+
+class Optimization(Enum):
+
+    OPTION_PREFIX: str = nonmember("--O")
+
+    JRI_REWRITES: tuple = (
+        "jri-rewrites", 0x0001, True,
+        "encode a JMPI or GOTO to a label in the same section as a JRI when in range"
+    )
+
+
+    def __init__(self, flag: str, bit: int, default: bool, summary: str) -> None:
+        self.flag = flag
+        self.bit = bit
+        self.default = default
+        self.summary = summary
+
+
+    @property
+    def dest(self) -> str:
+        return self.name.lower()
+
+
+def get_opt_bits(args: Namespace) -> int:
+    opt_bits: int = 0
+    for optimization in Optimization:
+        if (getattr(args, optimization.dest)):
+            opt_bits |= optimization.bit
+    return opt_bits
 
 
 def generate_output_paths(src_paths: list) -> list:
@@ -111,19 +147,20 @@ def preprocess_all(src_paths: list, macros: list) -> list:
     return processed_files
 
 
-def assemble(src_path: Path, out_path: Path, extn_bits: int) -> (bool, str):
+def assemble(src_path: Path, out_path: Path, extn_bits: int, opt_bits: int) -> (bool, str):
     """
     Calls the misa-as-exe Haskell assembler on a single source file.
 
     This function is a wrapper for the following invocation. The misa-as-exe binary must be
     in the users PATH.
 
-      misa-as-exe ${src_path} ${out_path}
+      misa-as-exe ${src_path} ${out_path} ${extn_bits} ${opt_bits}
 
     Arguments:
       src_path (Path):  Path to the assembly source file to assemble, which must exist.
       out_path (Path):  Path to write the output object file, which will be overwritten if exists.
       extn_bits (list): Integer value respenting the enabled extensions in the EXTNS register.
+      opt_bits (int):   Integer value with one bit set for each enabled optimization pass.
 
     Returns:
       bool: True if the assembly was successful and out_path contains the object file contents.
@@ -132,23 +169,24 @@ def assemble(src_path: Path, out_path: Path, extn_bits: int) -> (bool, str):
             assembly failed.
     """
 
-    return run_tool([Tool.AS.exe, str(src_path), str(out_path), str(extn_bits)])
+    return run_tool([Tool.AS.exe, str(src_path), str(out_path), str(extn_bits), str(opt_bits)])
 
 
-def assemble_all(src_paths: list, extn_bits: int) -> list:
+def assemble_all(src_paths: list, extn_bits: int, opt_bits: int) -> list:
     """
     Assembles a list of source files by calling assemble() on each one in order.
 
     See the assemble(str, str) function for more information. This function takes each src_path
     in src_paths, creates a temporary file for the output object file, and calls:
 
-      assemble(src_path, temp_obj_file, extn_bits)
+      assemble(src_path, temp_obj_file, extn_bits, opt_bits)
 
     The first assembler error will terminate this CLI wrapper.
 
     Arguments:
       src_paths (list): List of all source assembly files to assemble.
       extn_bits (list): Integer value respenting the enabled extensions in the EXTNS register.
+      opt_bits (int):   Integer value with one bit set for each enabled optimization pass.
 
     Returns:
       list: A list of NamedTemporaryFile objects which each correspond to one of the assembled
@@ -160,7 +198,7 @@ def assemble_all(src_paths: list, extn_bits: int) -> list:
     for src_path in src_paths:
         out_file: NamedTemporaryFile = NamedTemporaryFile()  # pylint:disable=consider-using-with
         out_path: Path = Path(out_file.name)
-        assembled, errors = assemble(src_path, out_path, extn_bits)
+        assembled, errors = assemble(src_path, out_path, extn_bits, opt_bits)
         if (not assembled):
             error(program_name, errors)
         artifact_files.append(out_file)
@@ -270,6 +308,14 @@ def main() -> None:
                         help = "preprocess but do not assemble or link")
     parser.add_argument("-D", "--define", action = "append", metavar = "<key>=<val>", default = [],
                         help = "define the macro <key> to be replaced with <val>")
+    for optimization in Optimization:
+        state: str = "enabled" if (optimization.default) else "disabled"
+        parser.add_argument(f"{Optimization.OPTION_PREFIX}{optimization.flag}",
+                            dest = optimization.dest,
+                            action = PrefixedBooleanOptionalAction,
+                            prefix = Optimization.OPTION_PREFIX,
+                            default = optimization.default,
+                            help = f"{optimization.summary} (default: {state})")
     parser.add_argument("-V", "--version", action = "version", version = f"%(prog)s {version_text}")
     parser.add_argument("asmfile", nargs = "+", type = Path, metavar = "<asmfile ...>",
                         help = "assemble source files <asmfile ...>")
@@ -282,7 +328,8 @@ def main() -> None:
         return
 
     processed_paths: list = [processed_file.name for processed_file in processed_files]
-    artifact_files: list = assemble_all(processed_paths, get_extn_bits(args.extension))
+    artifact_files: list = assemble_all(processed_paths, get_extn_bits(args.extension),
+                                        get_opt_bits(args))
     if (args.assemble):
         if (len(artifact_files) > 1 and args.output is not None):
             emit_archive_file(artifact_files, args.output)

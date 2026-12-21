@@ -1,4 +1,4 @@
-module Decoder (decodeFlatBinary, decodeBinaryObject) where
+module Decoder (decodeFlatBinary, decodeBinaryObject, secsToDecode) where
 
 
 import Data.Bits ((.&.), shiftR)
@@ -14,12 +14,16 @@ decodeFlatBinary binary syms relocs = decodeSec sec
   where sec = Sec "literal" [LiteralCode binary] syms relocs
 
 
+-- The sections of an object file that are disassembled: the text section, or every section when
+-- decodeAll is set
+secsToDecode :: BinaryObject -> Bool -> BinaryObject
+secsToDecode secs decodeAll = filter (\(Sec name _ _ _) -> name == "text" || decodeAll) secs
+
+
 decodeBinaryObject :: BinaryObject -> Bool -> Program
 decodeBinaryObject secs decodeAll
-  = concatMap (\(Sec name _ _ _, stats) -> DirStat (SectionDir name) : stats) namedSecs
-  where secsToDecode = filter (\(Sec name _ _ _) -> name == "text" || decodeAll) secs
-        decodedSecs  = map decodeSec secsToDecode
-        namedSecs    = zip secsToDecode decodedSecs
+  = concatMap (\sec@(Sec name _ _ _) -> DirStat (SectionDir name) : decodeSec sec) decoded
+  where decoded = secsToDecode secs decodeAll
 
 
 decodeSec :: Sec -> Program
@@ -196,13 +200,17 @@ decodeInst lo hi = inst
       0xB                           -> Just (StInst (toEnum nib1) (toEnum nib2) (signExt4 nib3))
       0xC | Just csr <- toCsr nib3  -> Just (RsrInst csr (toEnum nib1) (toEnum nib2))
       0xD | Just csr <- toCsr nib3  -> Just (WsrInst csr (toEnum nib1) (toEnum nib2))
-      0xE | Just cmp <- toCmp (nib3 .&. 0x7) -> Just (JalInst cmp (toEnum nib1) (toEnum nib2))
+      0xE | nib3 .&. 0x8 == 0, Just cmp <- toCmp (nib3 .&. 0x7)
+            -> Just (JalInst cmp (toEnum nib1) (toEnum nib2))
+      0xE | Just cmp <- toCmp (nib3 .&. 0x7)
+            -> Just (JriInst cmp (IntImm Full (signExt8 (nib2 * 16 + nib1))))
       0xF | nib3 .&. 0x8 == 0, Just cmp <- toCmp (nib3 .&. 0x7)
             -> Just (JmpInst cmp (toEnum nib1) (toEnum nib2))
       0xF | Just cmp <- toCmp (nib3 .&. 0x7), Just csr <- toCsr nib1
             -> Just (JmpCsrInst cmp csr)
       _                             -> Nothing
     signExt4 n = if n >= 8 then n - 16 else n
+    signExt8 n = if n >= 128 then n - 256 else n
     toCsr nib = case nib of
       0x1 -> Just SADDR
       0x2 -> Just RADDR

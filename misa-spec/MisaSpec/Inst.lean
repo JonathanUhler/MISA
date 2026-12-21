@@ -28,6 +28,7 @@ inductive Inst where
   | rsr     (rs1 : GpReg)  (rs2 : GpReg)    (csr : CsrReg)
   | wsr     (rs1 : GpReg)  (rs2 : GpReg)    (csr : CsrReg)
   | jal     (rs1 : GpReg)  (rs2 : GpReg)    (cmp : CmpFlag)
+  | jri     (imm : DataWord) (cmp : CmpFlag)
   | jmp     (rs1 : GpReg)  (rs2 : GpReg)    (cmp : CmpFlag)
   | jmpCsr  (csr : CsrReg) (cmp : CmpFlag)
   -- System call extension
@@ -51,6 +52,7 @@ def Inst.enc : Inst -> InstWord
   | .rsr     rs1 rs2 csr =>          csr.enc ++  rs2.enc ++ rs1.enc ++ 0b1100#4
   | .wsr     rs1 rs2 csr =>          csr.enc ++  rs2.enc ++ rs1.enc ++ 0b1101#4
   | .jal     rs1 rs2 cmp => 0b0#1 ++ cmp.enc ++  rs2.enc ++ rs1.enc ++ 0b1110#4
+  | .jri     imm cmp     => 0b1#1 ++ cmp.enc ++             imm     ++ 0b1110#4
   | .jmp     rs1 rs2 cmp => 0b0#1 ++ cmp.enc ++  rs2.enc ++ rs1.enc ++ 0b1111#4
   | .jmpCsr  csr cmp     => 0b1#1 ++ cmp.enc ++ 0b0000#4 ++ csr.enc ++ 0b1111#4
   -- System call extension
@@ -63,6 +65,7 @@ def Inst.dec (w : InstWord) : Option Inst := do
   let n2     : HalfWord := w.extractLsb' 8 4
   let n3     : HalfWord := w.extractLsb' 12 4
   let w1     : DataWord := w.extractLsb' 8 8
+  let mid    : DataWord := w.extractLsb' 4 8
   let cmp    : CmpWord  := w.extractLsb' 12 3
   let target : Bool     := w.getLsbD 15
   match n0 with
@@ -88,7 +91,7 @@ def Inst.dec (w : InstWord) : Option Inst := do
   | 0b1100#4 => return .rsr (<- GpReg.dec n1) (<- GpReg.dec n2) (<- CsrReg.dec n3)
   | 0b1101#4 => return .wsr (<- GpReg.dec n1) (<- GpReg.dec n2) (<- CsrReg.dec n3)
   | 0b1110#4 =>
-    if target then failure
+    if target then return .jri mid (<- CmpFlag.dec cmp)
     else return .jal (<- GpReg.dec n1) (<- GpReg.dec n2) (<- CmpFlag.dec cmp)
   | 0b1111#4 =>
     if target then

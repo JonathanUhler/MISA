@@ -5,28 +5,52 @@ import Grammar
 
 import Data.Char (toUpper)
 import Data.List (intercalate)
+import qualified Data.Map as Map
 import Data.Word (Word8)
 import Encoder (resolvePseudoInst)
 import Numeric (showHex)
 import Text.Printf (printf)
 
 
+type Place = (Int, Int)
+
+
 printProgram :: [Word8] -> Program -> String
 printProgram binary stats = unlines (map printTuple (zip3 printedAddrs printedBinary printedStats))
-  where printedStats  = printStats stats
+  where places        = statPlaces stats
+        labels        = labelPlaces stats places
+        printedStats  = zipWith (printStat labels) places stats
         printedBinary = printBinary binary stats
-        printedAddrs  = printAddrs stats
+        printedAddrs  = printAddrs stats places
         widestBinary  = maximum (map length printedBinary)
         printTuple    =
           \(a, b, s) -> intercalate "  " [a, b, replicate (widestBinary - length b) ' ', s]
 
 
-printStats :: Program -> [String]
-printStats stats = map printStat stats
+statPlaces :: [Stat] -> [Place]
+statPlaces = placeFrom 0 0
+  where placeFrom _   _  []                              = []
+        placeFrom sec _  (DirStat (SectionDir _) : rest) = (sec + 1, 0) : placeFrom (sec + 1) 0 rest
+        placeFrom sec pc (stat : rest)                   =
+          (sec, pc) : placeFrom sec (pc + statSize stat) rest
 
 
-printStat :: Stat -> String
-printStat (InstStat inst)   = "    " ++ instStr
+labelPlaces :: [Stat] -> [Place] -> Map.Map Place Label
+labelPlaces stats places = Map.fromListWith (\_ old -> old)
+                             [(place, label) | (LabelStat label, place) <- zip stats places]
+
+
+showJriTarget :: Map.Map Place Label -> Place -> Imm -> String
+showJriTarget _      _         (LabelImm _ label) = label
+showJriTarget labels (sec, pc) (IntImm _ offset)  = case Map.lookup (sec, target) labels of
+  Just label                           -> label
+  Nothing | target >= 0 && target <= 0xFFFF -> printf "0x%04X" target
+          | otherwise                       -> printf "PC%+d" (2 * offset)
+  where target = pc + 2 * offset
+
+
+printStat :: Map.Map Place Label -> Place -> Stat -> String
+printStat labels place (InstStat inst)   = "    " ++ instStr
   where instStr = case inst of
           HaltInst rs          -> unwords ["HALT", show rs]
           AddInst  rd  rs1 rs2 -> unwords ["ADD",  show rd,  show rs1, show rs2]
@@ -43,6 +67,7 @@ printStat (InstStat inst)   = "    " ++ instStr
           RsrInst  csr rs1 rs2 -> unwords ["RSR",  show csr, show rs1, show rs2]
           WsrInst  csr rs1 rs2 -> unwords ["WSR",  show csr, show rs1, show rs2]
           JalInst  cmp rs1 rs2 -> unwords ["JAL",  show cmp, show rs1, show rs2]
+          JriInst  cmp imm     -> unwords ["JRI",  show cmp, showJriTarget labels place imm]
           JmpInst  cmp rs1 rs2 -> unwords ["JMP",  show cmp, show rs1, show rs2]
           JmpCsrInst cmp csr   -> unwords ["JMP",  show cmp, show csr]
           -- Pseudo instructions
@@ -83,9 +108,9 @@ printStat (InstStat inst)   = "    " ++ instStr
           SyscallInst rs       -> unwords ["SYSCALL", show rs]
           RetsInst             -> "RETS"
           RetiInst             -> "RETI"
-printStat (LabelStat label) = labelStr
+printStat _ _ (LabelStat label) = labelStr
   where labelStr = label ++ ":"
-printStat (DirStat dir)     = dirStr
+printStat _ _ (DirStat dir)     = dirStr
   where dirStr = "." ++ name ++ " " ++ operands
         (name, operands) = case dir of
           WordDir word     -> ("word",    showHexInt word)
@@ -132,9 +157,8 @@ statSize (DirStat dir)   = dirSize dir
         dirSize (SectionDir _)     = 0
 
 
-printAddrs :: [Stat] -> [String]
-printAddrs stats = printWithPc stats 0
-  where printWithPc []             _                   = []
-        printWithPc (DirStat (SectionDir _) : rest) _  = "      " : printWithPc rest 0
-        printWithPc (LabelStat _ : rest)            pc = "      " : printWithPc rest pc
-        printWithPc (stat : rest) pc = printf "0x%04X" pc : printWithPc rest (pc + statSize stat)
+printAddrs :: [Stat] -> [Place] -> [String]
+printAddrs stats places = zipWith printAddr stats places
+  where printAddr (DirStat (SectionDir _)) _       = "      "
+        printAddr (LabelStat _)            _       = "      "
+        printAddr _                        (_, pc) = printf "0x%04X" pc

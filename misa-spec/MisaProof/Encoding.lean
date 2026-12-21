@@ -110,11 +110,21 @@ theorem InstWord.jumpFields (t : BitVec 1) (cmp : CmpWord) (b : HalfWord) (c : H
   bv_decide
 
 
+-- The fields Inst.dec reads out of a word built from a target bit, a comparison, a byte, and a
+-- nibble, which is the shape of JRI
+theorem InstWord.relJumpFields (t : BitVec 1) (cmp : CmpWord) (e : DataWord) (d : HalfWord) :
+    (t ++ cmp ++ e ++ d).extractLsb' 0 4 = d
+      /\ (t ++ cmp ++ e ++ d).extractLsb' 4 8 = e
+      /\ (t ++ cmp ++ e ++ d).extractLsb' 12 3 = cmp
+      /\ (t ++ cmp ++ e ++ d)[15] = t[0] := by
+  bv_decide
+
+
 -- The decode of the encode of an Inst is that Inst
 theorem Inst.dec_enc (i : Inst) : Inst.dec i.enc = some i := by
   cases i <;>
     simp [Inst.enc, Inst.dec, InstWord.nibbles, InstWord.byteFields, InstWord.jumpFields,
-          GpReg.dec_enc, CsrReg.dec_enc, CmpFlag.dec_enc]
+          InstWord.relJumpFields, GpReg.dec_enc, CsrReg.dec_enc, CmpFlag.dec_enc]
 
 
 -- The GpReg a HalfWord decodes to, as a total function, since every HalfWord decodes
@@ -234,11 +244,17 @@ theorem Inst.enc_dec (w : InstWord) (i : Inst) (h : Inst.dec w = some i) : i.enc
       subst h
       simp only [Inst.enc, GpReg.enc_decD, CsrReg.enc_dec _ _ hcd]
       bv_decide
-  -- 0b1110, JAL, whose target bit is the zero that Inst.enc writes there and whose comparison can
-  -- fail to decode
+  -- 0b1110, JRI and JAL, which the target bit picks apart, and whose comparison can fail to decode
   next =>
     split at h
-    next => simp at h
+    next =>
+      cases hfd : CmpFlag.dec (w.extractLsb' 12 3) with
+      | none   => simp [hfd] at h
+      | some f =>
+        simp [hfd] at h
+        subst h
+        simp only [Inst.enc, CmpFlag.enc_dec _ _ hfd]
+        bv_decide
     next =>
       cases hfd : CmpFlag.dec (w.extractLsb' 12 3) with
       | none   => simp [GpReg.dec_eq_decD, hfd] at h
@@ -299,12 +315,13 @@ theorem Inst.dec_reserved_rrc (w : InstWord)
   rfl
 
 
--- A JAL instruction with a non-zero reserved field does not decode
-theorem Inst.dec_reserved_jal (w : InstWord)
-    (h0 : w.extractLsb' 0 4 = 0b1110#4) (h : w.getLsbD 15 = true) :
-    Inst.dec w = none := by
-  simp [Inst.dec, h0, h]
-  rfl
+-- A word with the JAL opcode and the target bit set, the encoding JAL used to reserve, decodes as
+-- the JRI of its offset and comparison fields
+theorem Inst.dec_jri (w : InstWord) (f : CmpFlag)
+    (h0 : w.extractLsb' 0 4 = 0b1110#4) (h : w.getLsbD 15 = true)
+    (hf : CmpFlag.dec (w.extractLsb' 12 3) = some f) :
+    Inst.dec w = some (Inst.jri (w.extractLsb' 4 8) f) := by
+  simp [Inst.dec, h0, h, hf]
 
 
 -- A JMP instruction (CSR variant) with a non-zero reserved field does not decode
